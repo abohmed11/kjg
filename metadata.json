@@ -1,0 +1,6 @@
+{
+  "name": "نظام إدارة الحاويات",
+  "description": "نظام سطح مكتب متكامل لإدارة وتأجير الحاويات، الحجز اليومي، التوصيل، التفريغ، الإيصالات، العقود، عروض الأسعار والتقارير المالية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

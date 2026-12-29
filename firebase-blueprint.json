@@ -1,0 +1,488 @@
+{
+  "entities": {
+    "Booking": {
+      "title": "Booking",
+      "description": "A container rental order covering booking, delivery, pickup, payment receipt, and detailed ledger tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "containerNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "containerSize": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "deliveryDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "requiredDays": {
+          "type": "integer"
+        },
+        "pickupDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "status": {
+          "type": "string",
+          "enum": ["out", "returned", "scheduled"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "collected": {
+          "type": "number"
+        },
+        "transferDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["transfer", "cash", "pending", "contract"]
+        },
+        "paymentNote": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "deliveryDriver": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "deliveryTruck": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "pickupDriver": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "pickupTruck": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "district": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "landmark": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "flagE": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "flagN": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "receiptNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "containerNumber",
+        "deliveryDate",
+        "requiredDays",
+        "status",
+        "amount",
+        "collected",
+        "paymentMethod",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Container": {
+      "title": "Container",
+      "description": "Physical waste container asset in the company fleet.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "containerNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "size": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["available", "out", "maintenance"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "containerNumber", "size", "status", "createdAt", "updatedAt"]
+    },
+    "Driver": {
+      "title": "Driver",
+      "description": "Fleet driver and assigned truck plate/code.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "truckNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "truckNumber", "active", "createdAt", "updatedAt"]
+    },
+    "Contract": {
+      "title": "Contract",
+      "description": "Rental contract (with discount or standard without discount).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contractNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "contractType": {
+          "type": "string",
+          "enum": ["discounted", "standard"]
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "commercialReg": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "taxNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "district": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "containerSize": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "containerCount": {
+          "type": "integer"
+        },
+        "tripPrice": {
+          "type": "number"
+        },
+        "discountPercent": {
+          "type": "number"
+        },
+        "includeVat": {
+          "type": "boolean"
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "expired", "cancelled"]
+        },
+        "terms": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "contractNumber",
+        "contractType",
+        "customerName",
+        "containerCount",
+        "tripPrice",
+        "discountPercent",
+        "includeVat",
+        "startDate",
+        "endDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Quote": {
+      "title": "Quote",
+      "description": "Price quotation for potential container rental clients.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "quoteNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "containerSize": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "discountAmount": {
+          "type": "number"
+        },
+        "includeVat": {
+          "type": "boolean"
+        },
+        "validUntil": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "sent", "accepted", "rejected"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "quoteNumber",
+        "customerName",
+        "quantity",
+        "unitPrice",
+        "discountAmount",
+        "includeVat",
+        "validUntil",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanySettings": {
+      "title": "CompanySettings",
+      "description": "Company identity and defaults used across receipts, contracts, and price quotations.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "commercialReg": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "taxNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "defaultRentalDays": {
+          "type": "integer"
+        },
+        "defaultContainerPrice": {
+          "type": "number"
+        },
+        "defaultTotalContainers": {
+          "type": "integer"
+        },
+        "vatRate": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "companyName",
+        "defaultRentalDays",
+        "defaultContainerPrice",
+        "defaultTotalContainers",
+        "vatRate",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Master container booking, delivery, pickup, and payment receipt records scoped per owner."
+    },
+    "/containers/{containerId}": {
+      "schema": { "$ref": "#/entities/Container" },
+      "description": "Fleet containers inventory and availability status scoped per owner."
+    },
+    "/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/Driver" },
+      "description": "Drivers and trucks directory scoped per owner."
+    },
+    "/contracts/{contractId}": {
+      "schema": { "$ref": "#/entities/Contract" },
+      "description": "Customer contracts (discounted and standard) scoped per owner."
+    },
+    "/quotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/Quote" },
+      "description": "Customer price quotations scoped per owner."
+    },
+    "/settings/{ownerId}": {
+      "schema": { "$ref": "#/entities/CompanySettings" },
+      "description": "Company identity and default operational parameters keyed by owner UID."
+    }
+  }
+}
