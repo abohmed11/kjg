@@ -25,7 +25,7 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'abo7amdy011@gmail.com';
+      return isVerifiedUser() && request.auth.token.email.lower() == 'abo7amdy011@gmail.com';
     }
 
     function isValidSha256Id(id) {

@@ -125,9 +125,12 @@ export function SuperAdminLicensesView({
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       if (!isAuthorizedAdmin(cred.user)) {
+        const wrongEmail = cred.user.email || 'حساب غير معروف';
         await signOut(auth);
         setAdminUser(null);
-        setAuthError('هذا الحساب غير مخوّل للدخول كمشرف عام لإدارة التراخيص.');
+        setAuthError(
+          `تم اختيار الحساب (${wrongEmail}) وهو غير مخوّل كمشرف عام. اضغط الزر مجدداً واختر حسابك المعتمد.`
+        );
         return;
       }
       setAdminUser(cred.user);
@@ -141,9 +144,15 @@ export function SuperAdminLicensesView({
       } else if (code === 'auth/popup-blocked') {
         setAuthError('المتصفح منع نافذة تسجيل الدخول. اسمح بالنوافذ المنبثقة ثم حاول مجدداً.');
       } else if (code === 'auth/unauthorized-domain') {
-        setAuthError('هذا النطاق غير مضاف في إعدادات تسجيل الدخول السحابية (Authorized Domains).');
+        setAuthError(
+          `النطاق (${window.location.hostname}) غير مضاف بعد في إعدادات Firebase Auth (Authorized Domains). أضفه من لوحة Firebase ثم حاول مجدداً.`
+        );
       } else {
-        setAuthError('تعذر تسجيل الدخول بحساب Google. حاول مجدداً.');
+        setAuthError(
+          code
+            ? `تعذر تسجيل الدخول بحساب Google (${code}). حاول مجدداً.`
+            : 'تعذر تسجيل الدخول بحساب Google. حاول مجدداً.'
+        );
       }
     } finally {
       setAuthLoading(false);
@@ -264,7 +273,7 @@ export function SuperAdminLicensesView({
             ) : (
               <>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  الدخول محمي بحساب المشرف العام الموثّق. اضغط الزر بالأسفل لتسجيل الدخول وإدارة أكواد التفعيل السحابية من أي جهاز أو رابط منشور.
+                  تسجيل الدخول مفعّل بحساب Google الموثّق (<span className="font-mono font-semibold text-slate-800">{SUPER_ADMIN_EMAIL}</span>) فقط. اضغط الزر بالأسفل لاختيار حسابك والدخول إلى لوحة إدارة التراخيص.
                 </p>
 
                 {authError && (
