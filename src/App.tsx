@@ -625,7 +625,7 @@ function AppContent() {
           {activeTab === 'contracts' && (
             <ContractsView
               contracts={contracts}
-              vatRate={settings.vatRate}
+              settings={settings}
               onSave={handleSaveContract}
               onDelete={handleDeleteContract}
               onPrint={(contract) => triggerPrint({ type: 'contract', contract })}
@@ -648,7 +648,7 @@ function AppContent() {
               mode={activeTab}
               bookings={computedBookings}
               onPrintDaily={(date) => triggerPrint({ type: 'daily-report', date })}
-              onPrintFull={() => triggerPrint({ type: 'full-report' })}
+              onPrintFull={(year) => triggerPrint({ type: 'full-report', year })}
             />
           )}
 

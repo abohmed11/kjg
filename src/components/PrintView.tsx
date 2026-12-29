@@ -2,13 +2,16 @@ import type { CompanySettings, ComputedBooking, PrintDocument } from '../types';
 import {
   formatCurrency,
   formatDisplayDate,
+  formatPlainNumber,
   PAYMENT_METHOD_LABELS,
   roundMoney,
   STATUS_LABELS,
   summarizeDailyReport,
   summarizeFullReport,
+  summarizeMonthlyCollectionReport,
   todayISO,
 } from '../utils/calculations';
+import { ContractDocumentView } from './ContractDocumentView';
 
 interface PrintViewProps {
   doc: PrintDocument;
@@ -169,90 +172,9 @@ export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
   }
 
   if (doc.type === 'contract') {
-    const c = doc.contract;
-    const subtotal = roundMoney(c.containerCount * c.tripPrice);
-    const safeDisc = Math.min(100, Math.max(0, c.discountPercent || 0));
-    const discountVal =
-      c.contractType === 'discounted' ? roundMoney((subtotal * safeDisc) / 100) : 0;
-    const afterDiscount = roundMoney(subtotal - discountVal);
-    const vatVal = c.includeVat ? roundMoney(afterDiscount * (settings.vatRate / 100)) : 0;
-    const total = roundMoney(afterDiscount + vatVal);
-
     return (
-      <div className="print-only print-area p-8 text-slate-900 bg-white" dir="rtl">
-        <Header
-          title={c.contractType === 'discounted' ? 'عقد تأجير حاويات (مع خصم)' : 'عقد تأجير حاويات (بدون خصم)'}
-          refNumber={c.contractNumber}
-        />
-        <div className="text-sm leading-7 space-y-4">
-          <p>
-            تم إبرام هذا العقد بين كل من:
-            <br />
-            <strong>الطرف الأول:</strong> {settings.companyName} — سجل تجاري:{' '}
-            <span className="font-mono num-ltr">{settings.commercialReg || '—'}</span>
-            <br />
-            <strong>الطرف الثاني:</strong> {c.customerName} — سجل تجاري:{' '}
-            <span className="font-mono num-ltr">{c.commercialReg || '—'}</span> — جوال:{' '}
-            <span className="font-mono num-ltr">{c.phone || '—'}</span>
-          </p>
-
-          <table className="w-full text-sm border-collapse border border-slate-300 my-4">
-            <tbody>
-              <tr>
-                <td className="border border-slate-300 p-2.5 bg-slate-50 font-semibold w-1/3">موقع المشروع</td>
-                <td className="border border-slate-300 p-2.5">{c.city || '—'} — {c.district || '—'}</td>
-              </tr>
-              <tr>
-                <td className="border border-slate-300 p-2.5 bg-slate-50 font-semibold">مدة العقد</td>
-                <td className="border border-slate-300 p-2.5 font-mono num-ltr">
-                  من {formatDisplayDate(c.startDate)} إلى {formatDisplayDate(c.endDate)}
-                </td>
-              </tr>
-              <tr>
-                <td className="border border-slate-300 p-2.5 bg-slate-50 font-semibold">عدد ومقاس الحاويات</td>
-                <td className="border border-slate-300 p-2.5">
-                  {c.containerCount} حاوية ({c.containerSize || '12 ياردة'})
-                </td>
-              </tr>
-              <tr>
-                <td className="border border-slate-300 p-2.5 bg-slate-50 font-semibold">سعر الرد الواحد</td>
-                <td className="border border-slate-300 p-2.5 font-mono">{formatCurrency(c.tripPrice)}</td>
-              </tr>
-              {c.contractType === 'discounted' && (
-                <tr>
-                  <td className="border border-slate-300 p-2.5 bg-slate-50 font-semibold">نسبة الخصم</td>
-                  <td className="border border-slate-300 p-2.5 font-mono">{c.discountPercent}%</td>
-                </tr>
-              )}
-              <tr>
-                <td className="border border-slate-300 p-2.5 bg-slate-50 font-semibold">
-                  القيمة التقديرية للدفعة {c.includeVat ? `(شامل ضريبة ${settings.vatRate}%)` : '(غير شامل الضريبة)'}
-                </td>
-                <td className="border border-slate-300 p-2.5 font-mono font-bold">
-                  {formatCurrency(total)}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          {c.terms && (
-            <div className="border border-slate-300 p-4 rounded bg-slate-50">
-              <div className="font-bold mb-1">الشروط والأحكام:</div>
-              <p className="whitespace-pre-line">{c.terms}</p>
-            </div>
-          )}
-        </div>
-
-        <div className="grid grid-cols-2 gap-12 text-sm text-center mt-16">
-          <div>
-            <div className="font-semibold mb-10">الطرف الأول ({settings.companyName})</div>
-            <div className="border-t border-slate-400 pt-2 text-xs text-slate-500">التوقيع والختم</div>
-          </div>
-          <div>
-            <div className="font-semibold mb-10">الطرف الثاني ({c.customerName})</div>
-            <div className="border-t border-slate-400 pt-2 text-xs text-slate-500">التوقيع والختم</div>
-          </div>
-        </div>
+      <div className="print-only print-area bg-white">
+        <ContractDocumentView contract={doc.contract} settings={settings} />
       </div>
     );
   }
@@ -332,10 +254,64 @@ export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
   }
 
   if (doc.type === 'full-report') {
+    const year = doc.year || Number(todayISO().slice(0, 4)) || 2026;
+    const monthly = summarizeMonthlyCollectionReport(allBookings, year);
     const full = summarizeFullReport(allBookings);
     return (
       <div className="print-only print-area p-6 text-slate-900 bg-white space-y-5" dir="rtl">
-        <Header title={`التقرير المالي والتشغيلي الشامل (${formatDisplayDate(todayISO())})`} />
+        <Header title={`التقرير الشهري والشامل — سنة ${year}`} />
+
+        <div>
+          <h3 className="text-xs font-bold mb-1.5 text-[#1E507B]">
+            تقرير الإيصالات والتحصيل الشهري — {year}
+          </h3>
+          <table className="w-full text-xs border-collapse border border-slate-400">
+            <thead>
+              <tr className="bg-[#3376A3] text-white font-bold">
+                <th className="border border-slate-400 p-1.5">الشهر</th>
+                <th className="border border-slate-400 p-1.5">عدد الإيصالات المصدرة</th>
+                <th className="border border-slate-400 p-1.5">قيمة الإيصالات المصدرة</th>
+                <th className="border border-slate-400 p-1.5">عدد الإيصالات المحصلة</th>
+                <th className="border border-slate-400 p-1.5">قيمة التحصيل</th>
+                <th className="border border-slate-400 p-1.5">عدد غير المحصلة</th>
+                <th className="border border-slate-400 p-1.5">المتبقي</th>
+              </tr>
+            </thead>
+            <tbody>
+              {monthly.rows.map((r, idx) => (
+                <tr
+                  key={r.monthKey}
+                  className={
+                    r.isCurrentMonth
+                      ? 'bg-[#9BD0EB] font-bold'
+                      : idx % 2 === 0
+                      ? 'bg-[#E3E8EE]'
+                      : 'bg-white'
+                  }
+                >
+                  <td className="border border-slate-400 p-1 text-center font-semibold">{r.monthName}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.issuedCount)}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.issuedValue)}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.collectedCount)}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.collectedValue)}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.unpaidCount)}</td>
+                  <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.unpaidValue)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="bg-[#1E507B] text-white font-bold">
+                <td className="border border-slate-400 p-1.5 text-center">الإجمالي</td>
+                <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(monthly.totals.issuedCount)}</td>
+                <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(monthly.totals.issuedValue)}</td>
+                <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(monthly.totals.collectedCount)}</td>
+                <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(monthly.totals.collectedValue)}</td>
+                <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(monthly.totals.unpaidCount)}</td>
+                <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(monthly.totals.unpaidValue)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
 
         <div className="grid grid-cols-4 gap-3 text-xs border border-slate-300 p-3 rounded">
           <div>إجمالي الحجوزات: <strong className="font-mono">{full.totalBookings}</strong></div>

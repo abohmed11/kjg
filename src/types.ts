@@ -80,20 +80,34 @@ export interface Contract {
   contractNumber: string;
   contractType: ContractType;
   customerName: string;
+  contactPerson?: string;
   commercialReg?: string;
   taxNumber?: string;
+  telephone?: string;
+  ext?: string;
+  fax?: string;
   phone?: string;
   city?: string;
+  cityEn?: string;
   district?: string;
+  address?: string;
+  addressEn?: string;
   containerSize?: string;
   containerCount: number;
   tripPrice: number;
+  monthlyDumpingPerCont?: number;
+  additionalTripPrice?: number;
+  contractPeriodDays?: number;
   discountPercent: number;
   includeVat: boolean;
   startDate: string;
   endDate: string;
   status: ContractStatus;
   terms?: string;
+  agreementAr?: string;
+  agreementEn?: string;
+  materialAr?: string;
+  materialEn?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -150,5 +164,5 @@ export type PrintDocument =
   | { type: 'contract'; contract: Contract }
   | { type: 'quote'; quote: Quote }
   | { type: 'daily-report'; date: string }
-  | { type: 'full-report' }
+  | { type: 'full-report'; year?: number }
   | null;

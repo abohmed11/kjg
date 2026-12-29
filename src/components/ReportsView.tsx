@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownToLine, Printer } from 'lucide-react';
+import { ArrowDownToLine, ChevronLeft, ChevronRight, Printer } from 'lucide-react';
 import type { ComputedBooking } from '../types';
 import {
   addDaysISO,
@@ -7,10 +7,12 @@ import {
   exportRowsToExcelCSV,
   formatCurrency,
   formatDisplayDate,
+  formatPlainNumber,
   PAYMENT_METHOD_LABELS,
   STATUS_LABELS,
   summarizeDailyReport,
   summarizeFullReport,
+  summarizeMonthlyCollectionReport,
   todayISO,
 } from '../utils/calculations';
 
@@ -18,11 +20,12 @@ interface ReportsViewProps {
   mode: 'daily-report' | 'report';
   bookings: ComputedBooking[];
   onPrintDaily: (date: string) => void;
-  onPrintFull: () => void;
+  onPrintFull: (year: number) => void;
 }
 
 export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: ReportsViewProps) {
   const [reportDate, setReportDate] = useState(todayISO());
+  const [reportYear, setReportYear] = useState(() => Number(todayISO().slice(0, 4)) || 2026);
 
   const daily = useMemo(
     () => summarizeDailyReport(bookings, reportDate),
@@ -30,6 +33,42 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
   );
 
   const full = useMemo(() => summarizeFullReport(bookings), [bookings]);
+
+  const monthly = useMemo(
+    () => summarizeMonthlyCollectionReport(bookings, reportYear),
+    [bookings, reportYear]
+  );
+
+  const handleExportMonthlyExcel = () => {
+    const headers = [
+      'الشهر',
+      'عدد الإيصالات المصدرة للتحصيل',
+      'قيمة الإيصالات المصدرة',
+      'عدد الإيصالات المحصلة',
+      'قيمة التحصيل',
+      'عدد الإيصالات غير المحصلة',
+      'قيمة غير المحصلة',
+    ];
+    const rows = monthly.rows.map((r) => [
+      `${r.monthName} ${reportYear}`,
+      r.issuedCount,
+      r.issuedValue,
+      r.collectedCount,
+      r.collectedValue,
+      r.unpaidCount,
+      r.unpaidValue,
+    ]);
+    rows.push([
+      `الإجمالي ${reportYear}`,
+      monthly.totals.issuedCount,
+      monthly.totals.issuedValue,
+      monthly.totals.collectedCount,
+      monthly.totals.collectedValue,
+      monthly.totals.unpaidCount,
+      monthly.totals.unpaidValue,
+    ]);
+    exportRowsToExcelCSV(headers, rows, `تقرير_الإيصالات_والتحصيل_${reportYear}`);
+  };
 
   const handleExportDailyExcel = () => {
     const headers = [
@@ -350,12 +389,165 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
           </button>
           <button
             type="button"
-            onClick={onPrintFull}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F2744] rounded-md hover:bg-[#17385F] cursor-pointer"
+            onClick={() => onPrintFull(reportYear)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E507B] rounded-md hover:bg-[#173E60] cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            طباعة التقرير الشامل
+            طباعة التقرير ({reportYear})
           </button>
+        </div>
+      </div>
+
+      {/* PRIMARY: Exact Blue Excel 12-Month Collection Table matching image_6d45ba4b.png */}
+      <div className="bg-white border border-[#2F6B96]/40 rounded-md overflow-hidden shadow-sm">
+        <div className="px-4 py-3 bg-[#EBF3F9] border-b border-[#2F6B96]/25 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <h3 className="text-sm font-bold text-[#1E507B]">
+              تقرير الإيصالات والتحصيل الشهري — سنة {reportYear}
+            </h3>
+            <div className="inline-flex items-center border border-[#2F6B96]/40 rounded bg-white overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setReportYear((y) => y - 1)}
+                className="p-1.5 hover:bg-slate-100 text-[#1E507B] cursor-pointer"
+                title="السنة السابقة"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <span className="px-3 py-1 text-xs font-mono font-bold text-[#1E507B] num-ltr">
+                {reportYear}
+              </span>
+              <button
+                type="button"
+                onClick={() => setReportYear((y) => y + 1)}
+                className="p-1.5 hover:bg-slate-100 text-[#1E507B] cursor-pointer"
+                title="السنة التالية"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleExportMonthlyExcel}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E507B] bg-white border border-[#2F6B96]/40 rounded hover:bg-sky-50 cursor-pointer"
+          >
+            <ArrowDownToLine className="w-3.5 h-3.5" />
+            تصدير الجدول الشهري Excel
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm border-collapse whitespace-nowrap">
+            <thead>
+              <tr className="bg-[#3376A3] text-white font-bold">
+                <th className="px-4 py-3 text-center border-l border-white/25">الشهر</th>
+                <th className="px-4 py-3 text-center border-l border-white/25 leading-snug">
+                  عدد الإيصالات
+                  <br />
+                  المصدرة للتحصيل
+                </th>
+                <th className="px-4 py-3 text-center border-l border-white/25 leading-snug">
+                  قيمة الإيصالات
+                  <br />
+                  المصدرة
+                </th>
+                <th className="px-4 py-3 text-center border-l border-white/25 leading-snug">
+                  عدد الإيصالات
+                  <br />
+                  المحصلة
+                </th>
+                <th className="px-4 py-3 text-center border-l border-white/25 leading-snug">
+                  قيمة
+                  <br />
+                  التحصيل
+                </th>
+                <th className="px-4 py-3 text-center border-l border-white/25 leading-snug">
+                  عدد الإيصالات
+                  <br />
+                  غير المحصلة
+                </th>
+                <th className="px-4 py-3 text-center leading-snug">
+                  المتبقي
+                  <br />
+                  (غير محصل)
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {monthly.rows.map((r, idx) => (
+                <tr
+                  key={r.monthKey}
+                  className={
+                    r.isCurrentMonth
+                      ? 'bg-[#9BD0EB] text-[#0F2744] font-bold'
+                      : idx % 2 === 0
+                      ? 'bg-[#E3E8EE] text-[#111827] font-semibold'
+                      : 'bg-[#F4F7FA] text-[#111827] font-semibold'
+                  }
+                >
+                  <td className="px-4 py-2.5 text-center border-b border-l border-slate-300">
+                    {r.monthName}
+                    {r.isCurrentMonth && (
+                      <span className="mr-1.5 text-[10px] font-bold text-[#1E507B]">
+                        (الحالي)
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5 text-center font-mono num-ltr border-b border-l border-slate-300">
+                    {formatPlainNumber(r.issuedCount)}
+                  </td>
+                  <td className="px-4 py-2.5 text-center font-mono num-ltr border-b border-l border-slate-300">
+                    {formatPlainNumber(r.issuedValue)}
+                  </td>
+                  <td className="px-4 py-2.5 text-center font-mono num-ltr border-b border-l border-slate-300">
+                    {formatPlainNumber(r.collectedCount)}
+                  </td>
+                  <td className="px-4 py-2.5 text-center font-mono num-ltr border-b border-l border-slate-300">
+                    {formatPlainNumber(r.collectedValue)}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 text-center font-mono num-ltr border-b border-l border-slate-300 ${
+                      r.unpaidCount > 0 ? 'text-red-800 font-bold' : ''
+                    }`}
+                  >
+                    {formatPlainNumber(r.unpaidCount)}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 text-center font-mono num-ltr border-b border-slate-300 ${
+                      r.unpaidValue > 0 ? 'text-red-800 font-bold' : ''
+                    }`}
+                  >
+                    {formatPlainNumber(r.unpaidValue)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="bg-[#1E507B] text-white font-bold text-base">
+                <td className="px-4 py-3 text-center border-l border-white/25">الإجمالي</td>
+                <td className="px-4 py-3 text-center font-mono num-ltr border-l border-white/25">
+                  {formatPlainNumber(monthly.totals.issuedCount)}
+                </td>
+                <td className="px-4 py-3 text-center font-mono num-ltr border-l border-white/25">
+                  {formatPlainNumber(monthly.totals.issuedValue)}
+                </td>
+                <td className="px-4 py-3 text-center font-mono num-ltr border-l border-white/25">
+                  {formatPlainNumber(monthly.totals.collectedCount)}
+                </td>
+                <td className="px-4 py-3 text-center font-mono num-ltr border-l border-white/25">
+                  {formatPlainNumber(monthly.totals.collectedValue)}
+                </td>
+                <td className="px-4 py-3 text-center font-mono num-ltr border-l border-white/25">
+                  {formatPlainNumber(monthly.totals.unpaidCount)}
+                </td>
+                <td className="px-4 py-3 text-center font-mono num-ltr">
+                  {formatPlainNumber(monthly.totals.unpaidValue)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
         </div>
       </div>
 
