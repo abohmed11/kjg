@@ -457,6 +457,178 @@
         "vatRate",
         "updatedAt"
       ]
+    },
+    "License": {
+      "title": "License",
+      "description": "Device-bound hashed activation license managed exclusively by Super Admin.",
+      "type": "object",
+      "properties": {
+        "keyHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "keyMasked": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "merchantName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "merchantPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "boundDeviceId": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "maxDevices": {
+          "type": "integer"
+        },
+        "activatedDevices": {
+          "type": "array"
+        },
+        "activatedDeviceIds": {
+          "type": "array"
+        },
+        "lastActivatedDeviceId": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "duration": {
+          "type": "string",
+          "enum": ["1m", "3m", "1y", "lifetime"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "keyHash",
+        "keyMasked",
+        "merchantName",
+        "merchantPhone",
+        "boundDeviceId",
+        "maxDevices",
+        "activatedDevices",
+        "activatedDeviceIds",
+        "lastActivatedDeviceId",
+        "duration",
+        "revoked",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeviceActivation": {
+      "title": "DeviceActivation",
+      "description": "Active license binding keyed by device fingerprint ID for real-time verification.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 18,
+          "maxLength": 18,
+          "pattern": "^DEV-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$"
+        },
+        "licenseHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "merchantName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "duration": {
+          "type": "string",
+          "enum": ["1m", "3m", "1y", "lifetime"]
+        },
+        "keyMasked": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "deviceId",
+        "licenseHash",
+        "merchantName",
+        "duration",
+        "keyMasked",
+        "activatedAt",
+        "lastSeenAt",
+        "updatedAt"
+      ]
+    },
+    "ActivationLog": {
+      "title": "ActivationLog",
+      "description": "Append-only audit log of license activation attempts (masked keys only).",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "keyMasked": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "merchantName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "result": {
+          "type": "string",
+          "enum": ["success", "rejected"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["deviceId", "keyMasked", "merchantName", "result", "reason", "timestamp"]
     }
   },
   "firestore": {
@@ -483,6 +655,18 @@
     "/settings/{ownerId}": {
       "schema": { "$ref": "#/entities/CompanySettings" },
       "description": "Company identity and default operational parameters keyed by owner UID."
+    },
+    "/licenses/{keyHash}": {
+      "schema": { "$ref": "#/entities/License" },
+      "description": "Hashed device-bound licenses keyed by SHA-256 hex digest of normalized key."
+    },
+    "/deviceActivations/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceActivation" },
+      "description": "Device-to-license binding records keyed by DEV-XXXX-XXXX-XXXX."
+    },
+    "/activationLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivationLog" },
+      "description": "Append-only audit trail of activation attempts readable only by Super Admin."
     }
   }
 }

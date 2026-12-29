@@ -1,55 +1,30 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   ArrowRight,
   Check,
   Copy,
-  Eye,
-  EyeOff,
   KeyRound,
   LogOut,
   Plus,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { auth, googleProvider } from '../firebase';
+import {
+  createCloudLicense,
+  deleteCloudLicense,
+  extendCloudLicense,
+  listLicensesAndLogs,
+  setCloudLicenseRevoked,
+  SUPER_ADMIN_EMAIL,
+  type ActivationLogItem,
+  type AdminLicenseItem,
+  type LicenseDuration,
+  type LicenseStatus,
+} from '../services/licenseService';
 import { SecuritySettingsPanel } from './SecuritySettingsPanel';
-import { parseJsonSafe } from '../utils/http';
-
-type LicenseDuration = '1m' | '3m' | '1y' | 'lifetime';
-type LicenseStatus = 'unused' | 'active' | 'expired' | 'revoked';
-
-interface ActivatedDevice {
-  deviceId: string;
-  activatedAt: string;
-  lastSeenAt: string;
-}
-
-interface AdminLicenseItem {
-  id: string;
-  keyMasked: string;
-  merchantName: string;
-  merchantPhone: string;
-  boundDeviceId: string;
-  maxDevices: number;
-  activatedDevices: ActivatedDevice[];
-  duration: LicenseDuration;
-  expiresAt: string | null;
-  revoked: boolean;
-  status: LicenseStatus;
-  notes: string;
-  createdAt: string;
-}
-
-interface ActivationLogItem {
-  id: string;
-  timestamp: string;
-  deviceId: string;
-  keyMasked: string;
-  result: 'success' | 'rejected';
-  reason: string;
-  merchantName?: string;
-}
 
 const DURATION_LABELS: Record<LicenseDuration, string> = {
   '1m': 'شهر',
@@ -67,27 +42,17 @@ const STATUS_LABELS: Record<LicenseStatus, string> = {
 
 interface SuperAdminLicensesViewProps {
   currentDeviceId: string;
-  adminToken: string | null;
-  onAdminTokenChange: (token: string | null) => void;
   onBack?: () => void;
   standalone?: boolean;
 }
 
 export function SuperAdminLicensesView({
   currentDeviceId,
-  adminToken,
-  onAdminTokenChange,
   onBack,
   standalone = false,
 }: SuperAdminLicensesViewProps) {
-  const [setupRequired, setSetupRequired] = useState(false);
-  const [usingEnvPassword, setUsingEnvPassword] = useState(false);
-  const [usingEnvLicenseSecret, setUsingEnvLicenseSecret] = useState(true);
-  const [checkingStatus, setCheckingStatus] = useState(true);
-  const [statusError, setStatusError] = useState<string | null>(null);
-
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [adminUser, setAdminUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -95,6 +60,7 @@ export function SuperAdminLicensesView({
   const [logs, setLogs] = useState<ActivationLogItem[]>([]);
   const [viewTab, setViewTab] = useState<'licenses' | 'logs' | 'security'>('licenses');
   const [loadingList, setLoadingList] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
 
   // Generate form
   const [merchantName, setMerchantName] = useState('');
@@ -116,191 +82,150 @@ export function SuperAdminLicensesView({
   const [extendTargetId, setExtendTargetId] = useState<string | null>(null);
   const [extendDuration, setExtendDuration] = useState<LicenseDuration>('1m');
 
-  const checkAdminStatus = useCallback(async () => {
-    setCheckingStatus(true);
-    setStatusError(null);
-    try {
-      const res = await fetch('/api/super-admin/status');
-      const parsed = await parseJsonSafe<{
-        setupRequired?: boolean;
-        usingEnvPassword?: boolean;
-        usingEnvLicenseSecret?: boolean;
-        error?: string;
-      }>(res);
-      if (!parsed.ok || !parsed.data) {
-        setStatusError(
-          parsed.rawError ||
-            parsed.data?.error ||
-            'تعذر الاتصال بخادم التحقق. تأكد من تشغيل الخادم ثم أعد المحاولة.'
-        );
-        return;
+  const isAuthorizedAdmin = (user: User | null): boolean => {
+    if (!user || !user.emailVerified || !user.email) return false;
+    return user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+  };
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      if (user && isAuthorizedAdmin(user)) {
+        setAdminUser(user);
+        setAuthError(null);
+      } else {
+        setAdminUser(null);
       }
-      setSetupRequired(Boolean(parsed.data.setupRequired));
-      setUsingEnvPassword(Boolean(parsed.data.usingEnvPassword));
-      setUsingEnvLicenseSecret(Boolean(parsed.data.usingEnvLicenseSecret));
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const loadLicenses = useCallback(async () => {
+    setLoadingList(true);
+    setListError(null);
+    try {
+      const data = await listLicensesAndLogs();
+      setLicenses(data.licenses);
+      setLogs(data.logs);
     } catch {
-      setStatusError('تعذر الاتصال بخادم التحقق. تحقق من الإنترنت وأعد المحاولة.');
+      setListError('تعذر تحميل التراخيص من قاعدة البيانات السحابية. تحقق من الاتصال وحاول مجدداً.');
     } finally {
-      setCheckingStatus(false);
+      setLoadingList(false);
     }
   }, []);
 
   useEffect(() => {
-    void checkAdminStatus();
-  }, [checkAdminStatus]);
+    if (!adminUser) return;
+    void loadLicenses();
+  }, [adminUser, loadLicenses]);
 
-  const loadLicenses = useCallback(
-    async (tok: string) => {
-      setLoadingList(true);
-      try {
-        const res = await fetch('/api/super-admin/licenses', {
-          headers: { Authorization: `Bearer ${tok}` },
-        });
-        if (res.status === 401) {
-          onAdminTokenChange(null);
-          return;
-        }
-        const parsed = await parseJsonSafe<{
-          licenses?: AdminLicenseItem[];
-          logs?: ActivationLogItem[];
-          usingEnvLicenseSecret?: boolean;
-          error?: string;
-        }>(res);
-        if (!parsed.ok || !parsed.data) {
-          setFormError(parsed.rawError || parsed.data?.error || 'تعذر تحميل قائمة التراخيص.');
-          return;
-        }
-        setLicenses(Array.isArray(parsed.data.licenses) ? parsed.data.licenses : []);
-        setLogs(Array.isArray(parsed.data.logs) ? parsed.data.logs : []);
-        if (typeof parsed.data.usingEnvLicenseSecret === 'boolean') {
-          setUsingEnvLicenseSecret(parsed.data.usingEnvLicenseSecret);
-        }
-      } catch {
-        setFormError('تعذر الاتصال بالخادم أثناء تحميل التراخيص.');
-      } finally {
-        setLoadingList(false);
-      }
-    },
-    [onAdminTokenChange]
-  );
-
-  useEffect(() => {
-    if (!adminToken) return;
-    void loadLicenses(adminToken);
-  }, [adminToken, loadLicenses]);
-
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignIn = async () => {
     setAuthError(null);
     setAuthLoading(true);
     try {
-      const endpoint = setupRequired ? '/api/super-admin/setup' : '/api/super-admin/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const parsed = await parseJsonSafe<{ token?: string; error?: string }>(res);
-      if (!parsed.ok || !parsed.data?.token) {
-        if (setupRequired && res.status === 403) {
-          await checkAdminStatus();
-        }
-        setAuthError(parsed.data?.error || parsed.rawError || 'تعذر تسجيل الدخول.');
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!isAuthorizedAdmin(cred.user)) {
+        await signOut(auth);
+        setAdminUser(null);
+        setAuthError('هذا الحساب غير مخوّل للدخول كمشرف عام لإدارة التراخيص.');
         return;
       }
-      setSetupRequired(false);
-      setPassword('');
-      setShowPassword(false);
-      onAdminTokenChange(parsed.data.token);
-    } catch {
-      setAuthError('تعذر الاتصال بخادم تسجيل الدخول. تحقق من الإنترنت وأعد المحاولة.');
+      setAdminUser(cred.user);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('تم إغلاق نافذة تسجيل الدخول قبل الإكمال.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('المتصفح منع نافذة تسجيل الدخول. اسمح بالنوافذ المنبثقة ثم حاول مجدداً.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError('هذا النطاق غير مضاف في إعدادات تسجيل الدخول السحابية (Authorized Domains).');
+      } else {
+        setAuthError('تعذر تسجيل الدخول بحساب Google. حاول مجدداً.');
+      }
     } finally {
       setAuthLoading(false);
     }
   };
 
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setAdminUser(null);
+    setLicenses([]);
+    setLogs([]);
+    setNewlyGenerated(null);
+  };
+
   const handleCreateLicense = async (e: FormEvent) => {
     e.preventDefault();
-    if (!adminToken) return;
+    if (!adminUser) return;
     setCreating(true);
     setFormError(null);
     setNewlyGenerated(null);
     try {
-      const res = await fetch('/api/super-admin/licenses', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          merchantName,
-          merchantPhone,
-          boundDeviceId,
-          duration,
-          maxDevices: Number(maxDevices) || 1,
-          notes,
-        }),
+      const result = await createCloudLicense({
+        merchantName,
+        merchantPhone,
+        boundDeviceId,
+        duration,
+        maxDevices: Number(maxDevices) || 1,
+        notes,
       });
-      const parsed = await parseJsonSafe<{
-        plainKeyOnce?: string;
-        license?: AdminLicenseItem;
-        error?: string;
-      }>(res);
-      if (!parsed.ok || !parsed.data?.plainKeyOnce || !parsed.data?.license) {
-        setFormError(parsed.data?.error || parsed.rawError || 'تعذر توليد كود التفعيل.');
-        return;
-      }
       setNewlyGenerated({
-        key: parsed.data.plainKeyOnce,
-        merchantName: parsed.data.license.merchantName,
-        boundDeviceId: parsed.data.license.boundDeviceId,
-        duration: parsed.data.license.duration,
+        key: result.plainKeyOnce,
+        merchantName: result.license.merchantName,
+        boundDeviceId: result.license.boundDeviceId,
+        duration: result.license.duration,
       });
       setMerchantName('');
       setMerchantPhone('');
       setBoundDeviceId('');
       setNotes('');
-      await loadLicenses(adminToken);
-    } catch {
-      setFormError('تعذر الاتصال بالخادم لتوليد كود التفعيل.');
+      await loadLicenses();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setFormError(
+        msg.startsWith('{') ? 'تعذر حفظ الكود في قاعدة البيانات. تحقق من صلاحيات المشرف.' : msg || 'تعذر توليد كود التفعيل.'
+      );
     } finally {
       setCreating(false);
     }
   };
 
   const handleRevokeToggle = async (lic: AdminLicenseItem) => {
-    if (!adminToken) return;
-    const action = lic.revoked ? 'restore' : 'revoke';
-    const res = await fetch(`/api/super-admin/licenses/${encodeURIComponent(lic.id)}/${action}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
-    if (res.ok) await loadLicenses(adminToken);
-  };
-
-  const handleExtend = async (id: string) => {
-    if (!adminToken) return;
-    const res = await fetch(`/api/super-admin/licenses/${encodeURIComponent(id)}/extend`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ duration: extendDuration }),
-    });
-    if (res.ok) {
-      setExtendTargetId(null);
-      await loadLicenses(adminToken);
+    if (!adminUser) return;
+    setListError(null);
+    try {
+      await setCloudLicenseRevoked(lic.keyHash, !lic.revoked);
+      await loadLicenses();
+    } catch {
+      setListError('تعذر تحديث حالة الترخيص. حاول مجدداً.');
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!adminToken) return;
-    const res = await fetch(`/api/super-admin/licenses/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
-    if (res.ok) await loadLicenses(adminToken);
+  const handleExtend = async (lic: AdminLicenseItem) => {
+    if (!adminUser) return;
+    setListError(null);
+    try {
+      await extendCloudLicense(lic, extendDuration);
+      setExtendTargetId(null);
+      await loadLicenses();
+    } catch {
+      setListError('تعذر تمديد مدة الترخيص. حاول مجدداً.');
+    }
+  };
+
+  const handleDelete = async (lic: AdminLicenseItem) => {
+    if (!adminUser) return;
+    setListError(null);
+    try {
+      await deleteCloudLicense(lic);
+      await loadLicenses();
+    } catch {
+      setListError('تعذر حذف الترخيص. حاول مجدداً.');
+    }
   };
 
   const copyNewKey = () => {
@@ -310,11 +235,9 @@ export function SuperAdminLicensesView({
     setTimeout(() => setCopiedNewKey(false), 2000);
   };
 
-  const wrapperClass = standalone
-    ? 'min-h-screen bg-[#F4F6F9] p-5 lg:p-8'
-    : '';
+  const wrapperClass = standalone ? 'min-h-screen bg-[#F4F6F9] p-5 lg:p-8' : '';
 
-  if (!adminToken) {
+  if (!adminUser) {
     return (
       <div className={wrapperClass} dir="rtl">
         <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-lg overflow-hidden mt-8 shadow-sm">
@@ -336,29 +259,12 @@ export function SuperAdminLicensesView({
           </div>
 
           <div className="p-6 space-y-4">
-            {checkingStatus ? (
+            {!authReady ? (
               <div className="text-center text-xs text-slate-500 py-6">جاري التحقق...</div>
-            ) : statusError ? (
-              <div className="space-y-3">
-                <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700 leading-relaxed">
-                  {statusError}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void checkAdminStatus()}
-                  className="w-full py-2.5 bg-[#0F2744] text-white text-xs font-semibold rounded-md hover:bg-[#17385F] cursor-pointer"
-                >
-                  إعادة المحاولة
-                </button>
-              </div>
             ) : (
               <>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {setupRequired
-                    ? 'إعداد لأول مرة: اختر كلمة مرور المشرف العام الخاصة بك وحدك لتأمين لوحة توليد وإدارة أكواد التفعيل.'
-                    : usingEnvPassword
-                    ? 'كلمة مرور المشرف العام مضبوطة عبر إعدادات الأسرار (SUPER_ADMIN_PASSWORD). أدخل نفس الكلمة بالضبط للدخول.'
-                    : 'أدخل كلمة مرور المشرف العام للوصول إلى لوحة إدارة وتوليد أكواد التفعيل.'}
+                  الدخول محمي بحساب المشرف العام الموثّق. اضغط الزر بالأسفل لتسجيل الدخول وإدارة أكواد التفعيل السحابية من أي جهاز أو رابط منشور.
                 </p>
 
                 {authError && (
@@ -367,45 +273,15 @@ export function SuperAdminLicensesView({
                   </div>
                 )}
 
-                <form onSubmit={handleAuthSubmit} className="space-y-3.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      {setupRequired ? 'كلمة المرور الجديدة للمشرف العام' : 'كلمة مرور المشرف العام'}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        dir="ltr"
-                        required
-                        minLength={setupRequired ? 6 : undefined}
-                        autoComplete={setupRequired ? 'new-password' : 'current-password'}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder={setupRequired ? '6 أحرف على الأقل' : 'أدخل كلمة مرور المشرف'}
-                        className="w-full pl-9 pr-3 py-2 text-sm text-right border border-slate-300 rounded-md"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={authLoading}
-                    className="w-full py-2.5 bg-[#0F2744] text-white text-sm font-semibold rounded-md hover:bg-[#17385F] disabled:opacity-60 cursor-pointer"
-                  >
-                    {authLoading
-                      ? 'جاري التحقق...'
-                      : setupRequired
-                      ? 'حفظ كلمة المرور والدخول للوحة التحكم'
-                      : 'دخول المشرف العام'}
-                  </button>
-                </form>
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignIn()}
+                  disabled={authLoading}
+                  className="w-full py-2.5 px-4 bg-[#0F2744] text-white text-sm font-semibold rounded-md hover:bg-[#17385F] disabled:opacity-60 cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <ShieldCheck className="w-4 h-4 text-sky-300" />
+                  {authLoading ? 'جاري تسجيل الدخول...' : 'دخول المشرف العام بحساب Google'}
+                </button>
               </>
             )}
           </div>
@@ -435,7 +311,7 @@ export function SuperAdminLicensesView({
                 لوحة تحكم Super Admin — إدارة التراخيص
               </h1>
               <p className="text-xs text-slate-500">
-                الأكواد محفوظة بتجزئة مشفرة (HMAC-SHA256) ومربوطة ببصمة الجهاز
+                الأكواد محفوظة بتجزئة مشفرة (SHA-256) ومزامنة لحظياً لإلغاء أو تفعيل أي جهاز فوراً
               </p>
             </div>
           </div>
@@ -443,7 +319,7 @@ export function SuperAdminLicensesView({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void loadLicenses(adminToken)}
+              onClick={() => void loadLicenses()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -451,7 +327,7 @@ export function SuperAdminLicensesView({
             </button>
             <button
               type="button"
-              onClick={() => onAdminTokenChange(null)}
+              onClick={() => void handleSignOut()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-700 border border-red-200 bg-red-50 rounded-md hover:bg-red-100 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -459,15 +335,6 @@ export function SuperAdminLicensesView({
             </button>
           </div>
         </div>
-
-        {!usingEnvLicenseSecret && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 shrink-0" />
-            <span>
-              يُنصح بضبط المتغير <span className="font-mono">LICENSE_HMAC_SECRET</span> و <span className="font-mono">SUPER_ADMIN_PASSWORD</span> في إعدادات الأسرار قبل النشر النهائي لضمان ثبات التحقق من الأكواد بعد إعادة تشغيل الخادم.
-            </span>
-          </div>
-        )}
 
         {/* Generate New License Form */}
         <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
@@ -622,10 +489,10 @@ export function SuperAdminLicensesView({
           </form>
         </div>
 
-        {/* Switch between Licenses & Audit Logs */}
+        {/* Switch between Licenses, Audit Logs, and Security Settings */}
         <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
           <div className="p-3 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-            <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-md">
+            <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-md flex-wrap">
               <button
                 type="button"
                 onClick={() => setViewTab('licenses')}
@@ -656,8 +523,14 @@ export function SuperAdminLicensesView({
             </div>
           </div>
 
+          {listError && viewTab !== 'security' && (
+            <div className="m-4 p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+              {listError}
+            </div>
+          )}
+
           {viewTab === 'security' ? (
-            <SecuritySettingsPanel adminToken={adminToken} />
+            <SecuritySettingsPanel adminEmail={adminUser.email || ''} />
           ) : loadingList ? (
             <div className="py-10 text-center text-xs text-slate-500">جاري التحميل...</div>
           ) : viewTab === 'licenses' ? (
@@ -699,11 +572,11 @@ export function SuperAdminLicensesView({
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
-                          {lic.activatedDevices.length} / {lic.maxDevices}
+                          {lic.activatedDeviceIds.length} / {lic.maxDevices}
                         </td>
                         <td className="px-3 py-2.5 text-center font-mono text-[11px] text-slate-600 border-l border-slate-200 num-ltr">
                           {lic.boundDeviceId ||
-                            lic.activatedDevices[0]?.deviceId ||
+                            lic.activatedDeviceIds[0] ||
                             'أي جهاز (أول تفعيل)'}
                         </td>
                         <td
@@ -735,7 +608,7 @@ export function SuperAdminLicensesView({
                                 </select>
                                 <button
                                   type="button"
-                                  onClick={() => void handleExtend(lic.id)}
+                                  onClick={() => void handleExtend(lic)}
                                   className="px-2 py-1 text-[11px] font-semibold bg-sky-800 text-white rounded cursor-pointer"
                                 >
                                   تأكيد
@@ -765,7 +638,7 @@ export function SuperAdminLicensesView({
 
                             <button
                               type="button"
-                              onClick={() => void handleDelete(lic.id)}
+                              onClick={() => void handleDelete(lic)}
                               title="حذف"
                               className="p-1 text-slate-400 hover:text-red-700 cursor-pointer"
                             >
@@ -800,7 +673,7 @@ export function SuperAdminLicensesView({
                   {logs.map((log) => (
                     <tr key={log.id}>
                       <td className="px-3 py-2 text-center font-mono num-ltr text-slate-600 border-l border-slate-200">
-                        {log.timestamp.replace('T', ' ').slice(0, 19)}
+                        {log.timestamp ? log.timestamp.replace('T', ' ').slice(0, 19) : '—'}
                       </td>
                       <td className="px-3 py-2 text-center font-mono num-ltr text-slate-900 border-l border-slate-200">
                         {log.deviceId}

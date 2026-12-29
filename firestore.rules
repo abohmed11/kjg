@@ -24,6 +24,18 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'abo7amdy011@gmail.com';
+    }
+
+    function isValidSha256Id(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidDeviceId(id) {
+      return id is string && id.size() == 18 && id.matches('^DEV-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$');
+    }
+
     function isOptString(data, field, maxLen) {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
@@ -447,6 +459,213 @@ service cloud.firestore {
           'defaultTotalContainers', 'vatRate', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // --- Licensing & Super Admin Validation Blueprints ---
+    function isValidLicense(data) {
+      return data.keys().hasAll([
+          'keyHash',
+          'keyMasked',
+          'merchantName',
+          'merchantPhone',
+          'boundDeviceId',
+          'maxDevices',
+          'activatedDevices',
+          'activatedDeviceIds',
+          'lastActivatedDeviceId',
+          'duration',
+          'expiresAt',
+          'revoked',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'keyHash',
+          'keyMasked',
+          'merchantName',
+          'merchantPhone',
+          'boundDeviceId',
+          'maxDevices',
+          'activatedDevices',
+          'activatedDeviceIds',
+          'lastActivatedDeviceId',
+          'duration',
+          'expiresAt',
+          'revoked',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidSha256Id(data.keyHash)
+        && data.keyMasked is string && data.keyMasked.size() >= 8 && data.keyMasked.size() <= 32
+        && isReqString(data, 'merchantName', 1, 140)
+        && isOptString(data, 'merchantPhone', 32)
+        && data.boundDeviceId is string && (data.boundDeviceId == '' || isValidDeviceId(data.boundDeviceId))
+        && data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 20
+        && data.activatedDevices is list && data.activatedDevices.size() <= 20
+        && (data.activatedDevices.size() == 0 || data.activatedDevices[0] is map)
+        && data.activatedDeviceIds is list && data.activatedDeviceIds.size() <= 20
+        && (data.activatedDeviceIds.size() == 0 || data.activatedDeviceIds[0] is string)
+        && data.lastActivatedDeviceId is string && (data.lastActivatedDeviceId == '' || isValidDeviceId(data.lastActivatedDeviceId))
+        && data.duration in ['1m', '3m', '1y', 'lifetime']
+        && (data.expiresAt == null || data.expiresAt is timestamp)
+        && data.revoked is bool
+        && isOptString(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceActivation(data, deviceId) {
+      return data.keys().hasAll([
+          'deviceId',
+          'licenseHash',
+          'merchantName',
+          'duration',
+          'keyMasked',
+          'activatedAt',
+          'lastSeenAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId',
+          'licenseHash',
+          'merchantName',
+          'duration',
+          'keyMasked',
+          'activatedAt',
+          'lastSeenAt',
+          'updatedAt'
+        ])
+        && data.deviceId == deviceId
+        && isValidDeviceId(data.deviceId)
+        && isValidSha256Id(data.licenseHash)
+        && isReqString(data, 'merchantName', 1, 140)
+        && data.duration in ['1m', '3m', '1y', 'lifetime']
+        && data.keyMasked is string && data.keyMasked.size() >= 8 && data.keyMasked.size() <= 32
+        && data.activatedAt is timestamp
+        && data.lastSeenAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivationLog(data) {
+      return data.keys().hasAll([
+          'deviceId',
+          'keyMasked',
+          'merchantName',
+          'result',
+          'reason',
+          'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'deviceId',
+          'keyMasked',
+          'merchantName',
+          'result',
+          'reason',
+          'timestamp'
+        ])
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 40
+        && data.keyMasked is string && data.keyMasked.size() <= 32
+        && isOptString(data, 'merchantName', 140)
+        && data.result in ['success', 'rejected']
+        && isReqString(data, 'reason', 1, 160)
+        && data.timestamp is timestamp;
+    }
+
+    function isActiveLicenseRef(licenseHash, deviceId) {
+      return getAfter(/databases/$(database)/documents/licenses/$(licenseHash)).data.revoked == false
+        && (
+          getAfter(/databases/$(database)/documents/licenses/$(licenseHash)).data.expiresAt == null
+          || getAfter(/databases/$(database)/documents/licenses/$(licenseHash)).data.expiresAt > request.time
+        )
+        && (
+          getAfter(/databases/$(database)/documents/licenses/$(licenseHash)).data.boundDeviceId == ''
+          || getAfter(/databases/$(database)/documents/licenses/$(licenseHash)).data.boundDeviceId == deviceId
+        )
+        && deviceId in getAfter(/databases/$(database)/documents/licenses/$(licenseHash)).data.activatedDeviceIds;
+    }
+
+    match /licenses/{keyHash} {
+      // Exact unguessable 256-bit SHA-256 hash lookup only; listing restricted to Super Admin
+      allow get: if isValidSha256Id(keyHash);
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && isValidSha256Id(keyHash)
+        && isValidLicense(incoming())
+        && incoming().keyHash == keyHash
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidSha256Id(keyHash)
+        && isValidLicense(incoming())
+        && incoming().keyHash == existing().keyHash
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            existing().revoked == false
+            && (existing().expiresAt == null || existing().expiresAt > request.time)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'activatedDevices',
+              'activatedDeviceIds',
+              'lastActivatedDeviceId',
+              'updatedAt'
+            ])
+            && incoming().lastActivatedDeviceId != ''
+            && (existing().boundDeviceId == '' || incoming().lastActivatedDeviceId == existing().boundDeviceId)
+            && !(incoming().lastActivatedDeviceId in existing().activatedDeviceIds)
+            && incoming().activatedDeviceIds.hasAll(existing().activatedDeviceIds)
+            && incoming().activatedDeviceIds.size() == existing().activatedDeviceIds.size() + 1
+            && incoming().activatedDeviceIds.size() <= existing().maxDevices
+            && incoming().lastActivatedDeviceId in incoming().activatedDeviceIds
+            && incoming().activatedDevices.size() == existing().activatedDevices.size() + 1
+            && getAfter(/databases/$(database)/documents/deviceActivations/$(incoming().lastActivatedDeviceId)).data.licenseHash == keyHash
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidSha256Id(keyHash);
+    }
+
+    match /deviceActivations/{deviceId} {
+      allow get: if isValidDeviceId(deviceId);
+      allow list: if isSuperAdmin();
+      allow create: if isValidDeviceId(deviceId)
+        && isValidDeviceActivation(incoming(), deviceId)
+        && incoming().activatedAt == request.time
+        && incoming().lastSeenAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || isActiveLicenseRef(incoming().licenseHash, deviceId)
+        );
+      allow update: if isValidDeviceId(deviceId)
+        && isValidDeviceActivation(incoming(), deviceId)
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'licenseHash',
+              'merchantName',
+              'duration',
+              'keyMasked',
+              'activatedAt',
+              'lastSeenAt',
+              'updatedAt'
+            ])
+            && incoming().lastSeenAt == request.time
+            && isActiveLicenseRef(incoming().licenseHash, deviceId)
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidDeviceId(deviceId);
+    }
+
+    match /activationLogs/{logId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isValidId(logId)
+        && isValidActivationLog(incoming())
+        && incoming().timestamp == request.time;
+      allow update, delete: if false;
     }
   }
 }

@@ -64,6 +64,10 @@ import { FawrySettingsView } from './components/FawrySettingsView';
 import { ActivationLockScreen } from './components/ActivationLockScreen';
 import { SuperAdminLicensesView } from './components/SuperAdminLicensesView';
 import { getDeviceFingerprint } from './utils/deviceFingerprint';
+import {
+  activateLicenseOnDevice,
+  subscribeDeviceLicense,
+} from './services/licenseService';
 import { PrintView } from './components/PrintView';
 
 interface NavItem {
@@ -100,15 +104,15 @@ function AppContent() {
   const [settings, setSettings] = useState<CompanySettings>(initial.settings || DEFAULT_LOCAL_SETTINGS);
   const [lastSavedAt, setLastSavedAt] = useState<string>(initial.lastSavedAt);
 
-  // Per-merchant Fawry Bearer token & Super Admin Bearer token kept strictly in JS/React memory
+  // Per-merchant Fawry Bearer token kept strictly in JS/React memory
   const [merchantToken, setMerchantToken] = useState<string | null>(null);
-  const [superAdminToken, setSuperAdminToken] = useState<string | null>(null);
 
   // Device Fingerprint & License Verification State
   const [deviceId, setDeviceId] = useState<string>('');
   const [licenseChecking, setLicenseChecking] = useState(true);
   const [isLicensed, setIsLicensed] = useState(false);
   const [licenseLockReason, setLicenseLockReason] = useState<string | null>(null);
+  const [licenseExpiresAtMs, setLicenseExpiresAtMs] = useState<number | null>(null);
   const [showStandaloneAdmin, setShowStandaloneAdmin] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('daily-booking');
@@ -131,75 +135,56 @@ function AppContent() {
     }, 2800);
   }, []);
 
-  // Initialize Device Fingerprint & verify license on boot + every 30s
-  const verifyLicenseForDevice = useCallback(async (devId: string) => {
-    try {
-      const res = await fetch('/api/license/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceId: devId }),
-      });
-      const data = (await res.json()) as {
-        valid?: boolean;
-        reason?: string;
-        message?: string;
-      };
-      if (data.valid) {
-        setIsLicensed(true);
-        setLicenseLockReason(null);
-      } else {
-        setIsLicensed(false);
-        if (data.message) setLicenseLockReason(data.message);
-      }
-    } catch {
-      // Keep current state only if network temporarily drops? No, fail closed on boot
-      setIsLicensed((prev) => (prev ? prev : false));
-    } finally {
-      setLicenseChecking(false);
-    }
-  }, []);
-
+  // Initialize Device Fingerprint & subscribe in real time to Firestore license state
   useEffect(() => {
     let active = true;
+    let unsub: (() => void) | undefined;
     void (async () => {
       const fp = await getDeviceFingerprint();
       if (!active) return;
       setDeviceId(fp);
-      await verifyLicenseForDevice(fp);
+      unsub = subscribeDeviceLicense(fp, (state) => {
+        if (!active) return;
+        setIsLicensed(state.valid);
+        setLicenseLockReason(state.message);
+        setLicenseExpiresAtMs(state.expiresAtMs);
+        setLicenseChecking(false);
+      });
     })();
     return () => {
       active = false;
+      if (unsub) unsub();
     };
-  }, [verifyLicenseForDevice]);
+  }, []);
 
+  // Zero-read local expiry watcher (locks immediately once expiry timestamp passes)
   useEffect(() => {
-    if (!deviceId) return;
+    if (!isLicensed || licenseExpiresAtMs === null) return;
     const interval = setInterval(() => {
-      void verifyLicenseForDevice(deviceId);
+      if (Date.now() > licenseExpiresAtMs) {
+        setIsLicensed(false);
+        setLicenseLockReason('انتهت مدة الترخيص لهذا الجهاز. يرجى التجديد وإدخال كود تفعيل جديد.');
+      }
     }, 30000);
     return () => clearInterval(interval);
-  }, [deviceId, verifyLicenseForDevice]);
+  }, [isLicensed, licenseExpiresAtMs]);
 
   const handleActivateLicense = useCallback(
     async (licenseKey: string): Promise<{ ok: boolean; error?: string }> => {
       if (!deviceId) return { ok: false, error: 'جاري قراءة بصمة الجهاز، حاول مجدداً.' };
       try {
-        const res = await fetch('/api/license/activate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ licenseKey, deviceId }),
-        });
-        const data = (await res.json()) as { valid?: boolean; error?: string };
-        if (!res.ok || !data.valid) {
-          return { ok: false, error: data.error || 'تعذر تفعيل الكود.' };
+        const result = await activateLicenseOnDevice(licenseKey, deviceId);
+        if (!result.ok) {
+          return { ok: false, error: result.error || 'تعذر تفعيل الكود.' };
         }
         setIsLicensed(true);
         setLicenseLockReason(null);
+        setLicenseExpiresAtMs(result.expiresAt ? new Date(result.expiresAt).getTime() : null);
         setShowStandaloneAdmin(false);
         showToast('تم تفعيل النظام بنجاح على هذا الجهاز');
         return { ok: true };
       } catch {
-        return { ok: false, error: 'تعذر الاتصال بخادم التحقق من التراخيص.' };
+        return { ok: false, error: 'تعذر الاتصال بقاعدة بيانات التراخيص. تحقق من الإنترنت وحاول مجدداً.' };
       }
     },
     [deviceId, showToast]
@@ -502,12 +487,7 @@ function AppContent() {
     return (
       <SuperAdminLicensesView
         currentDeviceId={deviceId}
-        adminToken={superAdminToken}
-        onAdminTokenChange={setSuperAdminToken}
-        onBack={() => {
-          setShowStandaloneAdmin(false);
-          if (deviceId) void verifyLicenseForDevice(deviceId);
-        }}
+        onBack={() => setShowStandaloneAdmin(false)}
         standalone
       />
     );
@@ -740,11 +720,7 @@ function AppContent() {
           )}
 
           {activeTab === 'super-admin' && (
-            <SuperAdminLicensesView
-              currentDeviceId={deviceId}
-              adminToken={superAdminToken}
-              onAdminTokenChange={setSuperAdminToken}
-            />
+            <SuperAdminLicensesView currentDeviceId={deviceId} />
           )}
 
           {activeTab === 'fleet' && (
