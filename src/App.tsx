@@ -94,6 +94,9 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'fleet', label: 'الأسطول والنسخ الاحتياطي', subtitle: 'الحاويات، السائقون، حفظ واستعادة نسخة محلية', icon: Settings },
 ];
 
+// Temporarily paused while finishing the full system; switch to true to re-enable the activation lock screen.
+const LICENSE_GATE_ENABLED = false;
+
 function AppContent() {
   const [initial] = useState(() => loadLocalWorkspace());
   const [bookingsRaw, setBookingsRaw] = useState<Booking[]>(initial.bookings);
@@ -109,8 +112,8 @@ function AppContent() {
 
   // Device Fingerprint & License Verification State
   const [deviceId, setDeviceId] = useState<string>('');
-  const [licenseChecking, setLicenseChecking] = useState(true);
-  const [isLicensed, setIsLicensed] = useState(false);
+  const [licenseChecking, setLicenseChecking] = useState(LICENSE_GATE_ENABLED);
+  const [isLicensed, setIsLicensed] = useState(!LICENSE_GATE_ENABLED);
   const [licenseLockReason, setLicenseLockReason] = useState<string | null>(null);
   const [licenseExpiresAtMs, setLicenseExpiresAtMs] = useState<number | null>(null);
   const [showStandaloneAdmin, setShowStandaloneAdmin] = useState(false);
@@ -143,6 +146,11 @@ function AppContent() {
       const fp = await getDeviceFingerprint();
       if (!active) return;
       setDeviceId(fp);
+      if (!LICENSE_GATE_ENABLED) {
+        setIsLicensed(true);
+        setLicenseChecking(false);
+        return;
+      }
       unsub = subscribeDeviceLicense(fp, (state) => {
         if (!active) return;
         setIsLicensed(state.valid);
@@ -159,7 +167,7 @@ function AppContent() {
 
   // Zero-read local expiry watcher (locks immediately once expiry timestamp passes)
   useEffect(() => {
-    if (!isLicensed || licenseExpiresAtMs === null) return;
+    if (!LICENSE_GATE_ENABLED || !isLicensed || licenseExpiresAtMs === null) return;
     const interval = setInterval(() => {
       if (Date.now() > licenseExpiresAtMs) {
         setIsLicensed(false);
@@ -493,7 +501,7 @@ function AppContent() {
     );
   }
 
-  if (licenseChecking) {
+  if (LICENSE_GATE_ENABLED && licenseChecking) {
     return (
       <div className="min-h-screen bg-[#0F2744] text-white flex items-center justify-center text-sm" dir="rtl">
         جاري التحقق من ترخيص هذا الجهاز...
@@ -501,7 +509,7 @@ function AppContent() {
     );
   }
 
-  if (!isLicensed) {
+  if (LICENSE_GATE_ENABLED && !isLicensed) {
     return (
       <ActivationLockScreen
         deviceId={deviceId}

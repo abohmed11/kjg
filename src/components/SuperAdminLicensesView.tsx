@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   ArrowRight,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   LogOut,
+  MailCheck,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -53,6 +63,11 @@ export function SuperAdminLicensesView({
 }: SuperAdminLicensesViewProps) {
   const [authReady, setAuthReady] = useState(false);
   const [adminUser, setAdminUser] = useState<User | null>(null);
+  const [unverifiedUser, setUnverifiedUser] = useState<User | null>(null);
+  const [emailInput, setEmailInput] = useState(SUPER_ADMIN_EMAIL);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -91,9 +106,19 @@ export function SuperAdminLicensesView({
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user && isAuthorizedAdmin(user)) {
         setAdminUser(user);
+        setUnverifiedUser(null);
         setAuthError(null);
+      } else if (
+        user &&
+        user.email &&
+        user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() &&
+        !user.emailVerified
+      ) {
+        setAdminUser(null);
+        setUnverifiedUser(user);
       } else {
         setAdminUser(null);
+        setUnverifiedUser(null);
       }
       setAuthReady(true);
     });
@@ -119,6 +144,109 @@ export function SuperAdminLicensesView({
     void loadLicenses();
   }, [adminUser, loadLicenses]);
 
+  const handleEmailSignIn = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setVerificationSent(false);
+    setAuthLoading(true);
+    try {
+      const cleanEmail = emailInput.trim();
+      if (!cleanEmail || !passwordInput) {
+        setAuthError('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+        return;
+      }
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, passwordInput);
+      const emailMatches =
+        cred.user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+      if (!emailMatches) {
+        const wrongEmail = cred.user.email || 'حساب غير معروف';
+        await signOut(auth);
+        setAdminUser(null);
+        setUnverifiedUser(null);
+        setAuthError(
+          `الحساب (${wrongEmail}) غير مخوّل كمشرف عام. استخدم حسابك المعتمد.`
+        );
+        return;
+      }
+      if (!cred.user.emailVerified) {
+        setUnverifiedUser(cred.user);
+        try {
+          await sendEmailVerification(cred.user);
+          setVerificationSent(true);
+        } catch {
+          // user can retry via resend button
+        }
+        return;
+      }
+      setPasswordInput('');
+      setShowPassword(false);
+      setUnverifiedUser(null);
+      setAdminUser(cred.user);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل بعد في Firebase. فعّل Email/Password من لوحة Firebase أولاً.'
+        );
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setAuthError(
+          'البريد الإلكتروني أو كلمة المرور غير صحيحة (تأكد من إنشاء المستخدم داخل تبويب Users في Firebase).'
+        );
+      } else if (code === 'auth/too-many-requests') {
+        setAuthError('محاولات كثيرة متتالية. انتظر دقائق ثم حاول مجدداً.');
+      } else {
+        setAuthError(
+          code
+            ? `تعذر تسجيل الدخول (${code}). حاول مجدداً.`
+            : 'تعذر تسجيل الدخول. حاول مجدداً.'
+        );
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!unverifiedUser) return;
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await sendEmailVerification(unverifiedUser);
+      setVerificationSent(true);
+    } catch {
+      setAuthError('تعذر إرسال رابط التأكيد الآن. انتظر قليلاً وحاول مجدداً.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (!unverifiedUser) return;
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await unverifiedUser.reload();
+      if (auth.currentUser && isAuthorizedAdmin(auth.currentUser)) {
+        await auth.currentUser.getIdToken(true);
+        setUnverifiedUser(null);
+        setAdminUser(auth.currentUser);
+      } else {
+        setAuthError('لم يتم تأكيد البريد الإلكتروني بعد. افتح الرابط المرسل لبريدك ثم حاول مجدداً.');
+      }
+    } catch {
+      setAuthError('تعذر تحديث حالة التحقق.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     setAuthLoading(true);
@@ -133,6 +261,7 @@ export function SuperAdminLicensesView({
         );
         return;
       }
+      setUnverifiedUser(null);
       setAdminUser(cred.user);
     } catch (err) {
       const code =
@@ -145,7 +274,7 @@ export function SuperAdminLicensesView({
         setAuthError('المتصفح منع نافذة تسجيل الدخول. اسمح بالنوافذ المنبثقة ثم حاول مجدداً.');
       } else if (code === 'auth/unauthorized-domain') {
         setAuthError(
-          `النطاق (${window.location.hostname}) غير مضاف بعد في إعدادات Firebase Auth (Authorized Domains). أضفه من لوحة Firebase ثم حاول مجدداً.`
+          `النطاق (${window.location.hostname}) غير مضاف بعد في إعدادات Firebase Auth (Authorized Domains). يمكنك الدخول بالبريد وكلمة المرور بالأعلى بدون إضافة النطاق.`
         );
       } else {
         setAuthError(
@@ -162,6 +291,7 @@ export function SuperAdminLicensesView({
   const handleSignOut = async () => {
     await signOut(auth);
     setAdminUser(null);
+    setUnverifiedUser(null);
     setLicenses([]);
     setLogs([]);
     setNewlyGenerated(null);
@@ -270,10 +400,51 @@ export function SuperAdminLicensesView({
           <div className="p-6 space-y-4">
             {!authReady ? (
               <div className="text-center text-xs text-slate-500 py-6">جاري التحقق...</div>
+            ) : unverifiedUser ? (
+              <div className="space-y-3.5">
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900 flex items-start gap-2 leading-relaxed">
+                  <MailCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                  <span>
+                    {verificationSent
+                      ? `تم إرسال رابط تأكيد إلى (${unverifiedUser.email}). افتح الرابط في بريدك ثم اضغط زر «تحقق الآن».`
+                      : `حسابك (${unverifiedUser.email}) يحتاج تأكيد البريد الإلكتروني مرة واحدة قبل الدخول.`}
+                  </span>
+                </div>
+                {authError && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700 leading-relaxed">
+                    {authError}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshVerification()}
+                  disabled={authLoading}
+                  className="w-full py-2.5 bg-[#0F2744] text-white text-xs font-semibold rounded-md hover:bg-[#17385F] disabled:opacity-60 cursor-pointer"
+                >
+                  تم التأكيد — تحقق الآن وادخل
+                </button>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => void handleResendVerification()}
+                    disabled={authLoading}
+                    className="text-sky-800 font-semibold hover:underline cursor-pointer"
+                  >
+                    إعادة إرسال رابط التأكيد
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    تسجيل الخروج
+                  </button>
+                </div>
+              </div>
             ) : (
               <>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  تسجيل الدخول مفعّل بحساب Google الموثّق (<span className="font-mono font-semibold text-slate-800">{SUPER_ADMIN_EMAIL}</span>) فقط. اضغط الزر بالأسفل لاختيار حسابك والدخول إلى لوحة إدارة التراخيص.
+                  سجّل دخولك بالبريد وكلمة المرور لإدارة التراخيص (يعمل على أي رابط مرفوع بدون إضافة النطاق)، أو استخدم حساب Google.
                 </p>
 
                 {authError && (
@@ -282,14 +453,71 @@ export function SuperAdminLicensesView({
                   </div>
                 )}
 
+                <form onSubmit={handleEmailSignIn} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      البريد الإلكتروني للمشرف
+                    </label>
+                    <input
+                      type="email"
+                      dir="ltr"
+                      required
+                      autoComplete="username"
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      placeholder={SUPER_ADMIN_EMAIL}
+                      className="w-full px-3 py-2 text-sm text-right border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      كلمة المرور
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        dir="ltr"
+                        required
+                        autoComplete="current-password"
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        placeholder="أدخل كلمة المرور"
+                        className="w-full pl-9 pr-3 py-2 text-sm text-right border border-slate-300 rounded-md"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full py-2.5 bg-[#0F2744] text-white text-sm font-semibold rounded-md hover:bg-[#17385F] disabled:opacity-60 cursor-pointer"
+                  >
+                    {authLoading ? 'جاري التحقق...' : 'دخول المشرف العام'}
+                  </button>
+                </form>
+
+                <div className="relative py-1">
+                  <div className="border-t border-slate-200" />
+                  <span className="absolute left-1/2 -translate-x-1/2 -top-2 bg-white px-2 text-[11px] text-slate-400">
+                    أو
+                  </span>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => void handleGoogleSignIn()}
                   disabled={authLoading}
-                  className="w-full py-2.5 px-4 bg-[#0F2744] text-white text-sm font-semibold rounded-md hover:bg-[#17385F] disabled:opacity-60 cursor-pointer flex items-center justify-center gap-2"
+                  className="w-full py-2 px-4 bg-white text-slate-800 border border-slate-300 text-xs font-semibold rounded-md hover:bg-slate-50 disabled:opacity-60 cursor-pointer flex items-center justify-center gap-2"
                 >
-                  <ShieldCheck className="w-4 h-4 text-sky-300" />
-                  {authLoading ? 'جاري تسجيل الدخول...' : 'دخول المشرف العام بحساب Google'}
+                  <ShieldCheck className="w-4 h-4 text-[#0F2744]" />
+                  الدخول بحساب Google
                 </button>
               </>
             )}
