@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import type {
   Booking,
   BookingInput,
@@ -8,7 +8,19 @@ import type {
   FleetContainer,
   PaymentMethod,
 } from '../types';
-import { addDaysISO, formatDisplayDate, todayISO } from '../utils/calculations';
+import {
+  addDaysISO,
+  formatCurrency,
+  formatDisplayDate,
+  formatNumberInput,
+  parseSafeNumber,
+  roundMoney,
+  sanitizeDecimalInput,
+  sanitizeIntInput,
+  sanitizePhoneInput,
+  toEnglishDigits,
+  todayISO,
+} from '../utils/calculations';
 
 interface BookingModalProps {
   open: boolean;
@@ -22,6 +34,7 @@ interface BookingModalProps {
 }
 
 const CONTAINER_SIZES = ['12 ياردة', '20 ياردة', '30 ياردة', 'صغيرة 6 ياردة'];
+const QUICK_DAYS = [7, 11, 15, 30];
 
 export function BookingModal({
   open,
@@ -36,11 +49,11 @@ export function BookingModal({
   const [containerNumber, setContainerNumber] = useState('');
   const [containerSize, setContainerSize] = useState('12 ياردة');
   const [deliveryDate, setDeliveryDate] = useState(todayISO());
-  const [requiredDays, setRequiredDays] = useState(defaultRentalDays);
+  const [requiredDaysInput, setRequiredDaysInput] = useState(String(defaultRentalDays));
   const [pickupDate, setPickupDate] = useState('');
   const [status, setStatus] = useState<BookingStatus>('out');
-  const [amount, setAmount] = useState<number>(defaultPrice);
-  const [collected, setCollected] = useState<number>(0);
+  const [amountInput, setAmountInput] = useState(String(defaultPrice));
+  const [collectedInput, setCollectedInput] = useState('0');
   const [transferDate, setTransferDate] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('transfer');
   const [paymentNote, setPaymentNote] = useState('تحويل');
@@ -57,21 +70,23 @@ export function BookingModal({
   const [flagN, setFlagN] = useState('N');
   const [details, setDetails] = useState('');
   const [receiptNumber, setReceiptNumber] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setShowAdvanced(false);
     if (initialBooking) {
       setContainerNumber(initialBooking.containerNumber || '');
       setContainerSize(initialBooking.containerSize || '12 ياردة');
       setDeliveryDate(initialBooking.deliveryDate || todayISO());
-      setRequiredDays(initialBooking.requiredDays ?? defaultRentalDays);
+      setRequiredDaysInput(formatNumberInput(initialBooking.requiredDays ?? defaultRentalDays));
       setPickupDate(initialBooking.pickupDate || '');
       setStatus(initialBooking.status || 'out');
-      setAmount(initialBooking.amount ?? 0);
-      setCollected(initialBooking.collected ?? 0);
+      setAmountInput(formatNumberInput(initialBooking.amount ?? 0));
+      setCollectedInput(formatNumberInput(initialBooking.collected ?? 0));
       setTransferDate(initialBooking.transferDate || '');
       setPaymentMethod(initialBooking.paymentMethod || 'transfer');
       setPaymentNote(initialBooking.paymentNote || '');
@@ -92,11 +107,11 @@ export function BookingModal({
       setContainerNumber('');
       setContainerSize('12 ياردة');
       setDeliveryDate(todayISO());
-      setRequiredDays(defaultRentalDays);
+      setRequiredDaysInput(String(defaultRentalDays || 11));
       setPickupDate('');
       setStatus('out');
-      setAmount(defaultPrice);
-      setCollected(0);
+      setAmountInput(String(defaultPrice || 450));
+      setCollectedInput('0');
       setTransferDate('');
       setPaymentMethod('transfer');
       setPaymentNote('تحويل');
@@ -118,8 +133,12 @@ export function BookingModal({
 
   if (!open) return null;
 
-  const calculatedPickup = addDaysISO(deliveryDate, Number(requiredDays) || 0);
-  const unpaid = Math.max(0, Number(amount || 0) - Number(collected || 0));
+  const requiredDaysNum = Math.min(365, Math.floor(parseSafeNumber(requiredDaysInput, 0)));
+  const amountNum = parseSafeNumber(amountInput, 0);
+  const collectedNum = parseSafeNumber(collectedInput, 0);
+  const calculatedPickup = addDaysISO(deliveryDate, requiredDaysNum);
+  const unpaid = roundMoney(Math.max(0, amountNum - collectedNum));
+  const overpaid = collectedNum > amountNum && amountNum > 0;
 
   const handleDeliveryDriverChange = (name: string) => {
     setDeliveryDriver(name);
@@ -133,47 +152,82 @@ export function BookingModal({
     if (found) setPickupTruck(found.truckNumber);
   };
 
+  const handleStatusChange = (nextStatus: BookingStatus) => {
+    setStatus(nextStatus);
+    if (nextStatus === 'returned' && !pickupDate) {
+      setPickupDate(todayISO());
+    }
+  };
+
+  const handlePayFull = () => {
+    setCollectedInput(String(amountNum));
+    if (!transferDate) setTransferDate(deliveryDate || todayISO());
+    if (paymentMethod === 'pending') {
+      setPaymentMethod('transfer');
+      setPaymentNote('تحويل');
+    }
+  };
+
+  const handlePayNone = () => {
+    setCollectedInput('0');
+    setTransferDate('');
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!containerNumber.trim()) {
+    const cleanedContainer = toEnglishDigits(containerNumber).trim();
+    if (!cleanedContainer) {
       setError('يرجى إدخال رقم الحاوية.');
+      return;
+    }
+    if (!deliveryDate) {
+      setError('يرجى اختيار تاريخ التوصيل.');
+      return;
+    }
+    const finalPickupDate = status === 'returned' ? pickupDate || todayISO() : pickupDate;
+    if (finalPickupDate && finalPickupDate < deliveryDate) {
+      setError('تاريخ التفريغ الفعلي لا يمكن أن يكون قبل تاريخ التوصيل.');
       return;
     }
     setSaving(true);
     setError(null);
     try {
+      const normalizedCollected = parseSafeNumber(collectedInput, 0);
       await onSave(
         {
-          containerNumber: containerNumber.trim(),
+          containerNumber: cleanedContainer,
           containerSize,
           deliveryDate,
-          requiredDays: Number(requiredDays) || 0,
-          pickupDate: status === 'returned' ? pickupDate || todayISO() : pickupDate,
+          requiredDays: Math.min(365, Math.floor(parseSafeNumber(requiredDaysInput, 0))),
+          pickupDate: finalPickupDate,
           status,
-          amount: Number(amount) || 0,
-          collected: Number(collected) || 0,
-          transferDate,
+          amount: parseSafeNumber(amountInput, 0),
+          collected: normalizedCollected,
+          transferDate:
+            normalizedCollected > 0 ? transferDate || deliveryDate || todayISO() : transferDate,
           paymentMethod,
           paymentNote:
-            paymentNote ||
+            paymentNote.trim() ||
             (paymentMethod === 'transfer'
               ? 'تحويل'
               : paymentMethod === 'cash'
               ? 'كاش'
+              : paymentMethod === 'contract'
+              ? 'عقد آجل'
               : ''),
-          deliveryDriver,
-          deliveryTruck,
-          pickupDriver,
-          pickupTruck,
-          customerPhone,
-          customerName,
-          city,
-          district,
-          landmark,
-          flagE,
-          flagN,
-          details,
-          receiptNumber,
+          deliveryDriver: deliveryDriver.trim(),
+          deliveryTruck: toEnglishDigits(deliveryTruck).trim(),
+          pickupDriver: pickupDriver.trim(),
+          pickupTruck: toEnglishDigits(pickupTruck).trim(),
+          customerPhone: sanitizePhoneInput(customerPhone),
+          customerName: customerName.trim(),
+          city: city.trim(),
+          district: district.trim(),
+          landmark: landmark.trim(),
+          flagE: flagE.trim(),
+          flagN: flagN.trim(),
+          details: details.trim(),
+          receiptNumber: toEnglishDigits(receiptNumber).trim(),
         },
         initialBooking?.id
       );
@@ -192,14 +246,20 @@ export function BookingModal({
         <div className="flex items-center justify-between px-6 py-4 bg-[#0F2744] text-white shrink-0">
           <div>
             <h2 className="text-base font-bold">
-              {initialBooking ? `تعديل بيانات الحاوية رقم ${initialBooking.containerNumber}` : 'تسجيل حجز حاوية جديد'}
+              {initialBooking
+                ? `تعديل بيانات الحاوية رقم ${initialBooking.containerNumber}`
+                : 'تسجيل حجز حاوية جديد'}
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              تاريخ التفريغ الحسابي:{' '}
-              <span className="font-mono num-ltr text-white">{formatDisplayDate(calculatedPickup)}</span>
+              موعد السحب المتوقع:{' '}
+              <span className="font-mono num-ltr text-white font-semibold">
+                {formatDisplayDate(calculatedPickup)}
+              </span>
               <span className="mx-2">·</span>
-              المتبقي غير المسدد:{' '}
-              <span className="font-mono num-ltr text-white">{unpaid.toLocaleString('en-US')}</span> ر.س
+              المتبقي:{' '}
+              <span className="font-mono num-ltr text-white font-semibold">
+                {formatCurrency(unpaid)}
+              </span>
             </p>
           </div>
           <button
@@ -215,29 +275,36 @@ export function BookingModal({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="overflow-y-auto p-6 space-y-6">
           {error && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+            <div className="p-3 bg-red-50 border border-red-200 rounded text-xs font-semibold text-red-700">
               {error}
             </div>
           )}
 
+          {/* Tip */}
+          <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-3 py-2">
+            يمكنك كتابة الأرقام بالعربي أو الإنجليزي وسيتم ضبطها تلقائياً بدون أخطاء.
+          </div>
+
           {/* Section 1: Container & Dates */}
           <section>
             <h3 className="text-xs font-bold text-[#0F2744] pb-2 mb-3 border-b border-slate-200">
-              1. بيانات الحاوية والتواريخ
+              1. الحاوية ومواعيد التوصيل والسحب
             </h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   رقم الحاوية *
                 </label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  dir="ltr"
                   required
                   list="fleet-container-options"
                   value={containerNumber}
-                  onChange={(e) => setContainerNumber(e.target.value)}
+                  onChange={(e) => setContainerNumber(toEnglishDigits(e.target.value))}
                   placeholder="مثال: 140"
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                  className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
                 <datalist id="fleet-container-options">
                   {containers.map((c) => (
@@ -278,29 +345,47 @@ export function BookingModal({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  الأيام المطلوبة
+                  مدة الإيجار (بالأيام)
                 </label>
                 <input
-                  type="number"
-                  min={0}
-                  max={365}
-                  value={requiredDays}
-                  onChange={(e) => setRequiredDays(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={requiredDaysInput}
+                  onChange={(e) => setRequiredDaysInput(sanitizeIntInput(e.target.value))}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="11"
+                  className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
+                <div className="flex items-center gap-1 mt-1.5">
+                  {QUICK_DAYS.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setRequiredDaysInput(String(d))}
+                      className={`flex-1 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                        requiredDaysNum === d
+                          ? 'bg-[#0F2744] text-white border-[#0F2744]'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  الحالة (خارج / راجع)
+                  حالة الحاوية
                 </label>
                 <select
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as BookingStatus)}
+                  onChange={(e) => handleStatusChange(e.target.value as BookingStatus)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F2744]"
                 >
-                  <option value="out">خارج (بالموقع)</option>
-                  <option value="returned">راجع (تم التفريغ)</option>
+                  <option value="out">خارج (موجودة عند العميل)</option>
+                  <option value="returned">راجع (تم التفريغ والإرجاع)</option>
                   <option value="scheduled">مجدول</option>
                 </select>
               </div>
@@ -319,25 +404,10 @@ export function BookingModal({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  رمز E / N
+                  موعد السحب المحسوب
                 </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    maxLength={10}
-                    value={flagE}
-                    onChange={(e) => setFlagE(e.target.value)}
-                    placeholder="E"
-                    className="w-full px-2 py-2 text-sm font-mono text-center border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
-                  />
-                  <input
-                    type="text"
-                    maxLength={10}
-                    value={flagN}
-                    onChange={(e) => setFlagN(e.target.value)}
-                    placeholder="N"
-                    className="w-full px-2 py-2 text-sm font-mono text-center border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
-                  />
+                <div className="w-full px-3 py-2 text-sm font-mono font-semibold text-[#0F2744] bg-slate-50 border border-slate-200 rounded-md num-ltr text-right">
+                  {formatDisplayDate(calculatedPickup)}
                 </div>
               </div>
 
@@ -345,21 +415,147 @@ export function BookingModal({
                 <label className="block text-xs font-semibold text-slate-700 mb-1">رقم الإيصال</label>
                 <input
                   type="text"
+                  dir="ltr"
                   value={receiptNumber}
-                  onChange={(e) => setReceiptNumber(e.target.value)}
+                  onChange={(e) => setReceiptNumber(toEnglishDigits(e.target.value))}
                   placeholder="REC-1066"
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                  className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
               </div>
             </div>
           </section>
 
-          {/* Section 2: Customer & Location */}
+          {/* Section 2: Payment & Receipts */}
+          <section>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-3 border-b border-slate-200">
+              <h3 className="text-xs font-bold text-[#0F2744]">2. الحساب والتحصيل</h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePayFull}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
+                >
+                  سداد المبلغ كامل
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePayNone}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                >
+                  لم يُدفع بعد
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  المبلغ المطلوب (ر.س)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={amountInput}
+                  onChange={(e) => setAmountInput(sanitizeDecimalInput(e.target.value))}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="450"
+                  className="w-full px-3 py-2 text-sm font-mono text-right font-semibold border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  المبلغ المدفوع (ر.س)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={collectedInput}
+                  onChange={(e) => setCollectedInput(sanitizeDecimalInput(e.target.value))}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="0"
+                  className="w-full px-3 py-2 text-sm font-mono text-right font-semibold text-emerald-800 border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">طريقة الدفع</label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => {
+                    const v = e.target.value as PaymentMethod;
+                    setPaymentMethod(v);
+                    if (v === 'transfer') setPaymentNote('تحويل');
+                    else if (v === 'cash') setPaymentNote('كاش');
+                    else if (v === 'contract') setPaymentNote('عقد آجل');
+                    else setPaymentNote('');
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F2744]"
+                >
+                  <option value="transfer">تحويل بنكي</option>
+                  <option value="cash">كاش / نقدي</option>
+                  <option value="contract">عقد آجل</option>
+                  <option value="pending">غير محدد</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  تاريخ الدفع
+                </label>
+                <input
+                  type="date"
+                  value={transferDate}
+                  onChange={(e) => setTransferDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">ملاحظة الدفع</label>
+                <input
+                  type="text"
+                  value={paymentNote}
+                  onChange={(e) => setPaymentNote(e.target.value)}
+                  placeholder="تحويل / كاش"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                />
+              </div>
+            </div>
+
+            {/* Live clear payment summary */}
+            <div
+              className={`mt-3 px-3 py-2 rounded border text-xs font-semibold flex flex-wrap items-center justify-between gap-2 ${
+                overpaid
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : unpaid === 0 && amountNum > 0
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <span>
+                {overpaid
+                  ? 'تنبيه: المبلغ المدفوع أكبر من المبلغ المطلوب، يرجى مراجعة الرقم.'
+                  : unpaid === 0 && amountNum > 0
+                  ? 'الحساب مدفوع بالكامل.'
+                  : `المتبقي غير المسدد: ${formatCurrency(unpaid)}`}
+              </span>
+              {collectedNum > 0 && !transferDate && (
+                <span className="text-[11px] font-normal text-slate-600">
+                  عند الحفظ بدون تاريخ دفع سيتم اعتماده بتاريخ التوصيل ({formatDisplayDate(deliveryDate)}).
+                </span>
+              )}
+            </div>
+          </section>
+
+          {/* Section 3: Customer & Location */}
           <section>
             <h3 className="text-xs font-bold text-[#0F2744] pb-2 mb-3 border-b border-slate-200">
-              2. بيانات العميل والموقع
+              3. بيانات العميل والموقع
             </h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">اسم العميل</label>
                 <input
@@ -374,11 +570,12 @@ export function BookingModal({
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">رقم الجوال</label>
                 <input
-                  type="text"
+                  type="tel"
+                  inputMode="tel"
                   dir="ltr"
                   value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  placeholder="554080882"
+                  onChange={(e) => setCustomerPhone(sanitizePhoneInput(e.target.value))}
+                  placeholder="0554080882"
                   className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
               </div>
@@ -405,8 +602,8 @@ export function BookingModal({
                 />
               </div>
 
-              <div className="col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">معلم واضح</label>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">علامة قريبة للموقع</label>
                 <input
                   type="text"
                   value={landmark}
@@ -416,92 +613,13 @@ export function BookingModal({
                 />
               </div>
 
-              <div className="col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">تفاصيل إضافية</label>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">ملاحظات إضافية</label>
                 <input
                   type="text"
                   value={details}
                   onChange={(e) => setDetails(e.target.value)}
-                  placeholder="ملاحظات التشغيل أو الموقع"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* Section 3: Payment & Receipts */}
-          <section>
-            <h3 className="text-xs font-bold text-[#0F2744] pb-2 mb-3 border-b border-slate-200">
-              3. البيانات المالية والتحصيل
-            </h3>
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  المبلغ (ر.س)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={amount}
-                  onChange={(e) => setAmount(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  التحصيل (ر.س)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={collected}
-                  onChange={(e) => setCollected(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">طريقة الدفع</label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => {
-                    const v = e.target.value as PaymentMethod;
-                    setPaymentMethod(v);
-                    if (v === 'transfer') setPaymentNote('تحويل');
-                    else if (v === 'cash') setPaymentNote('كاش');
-                    else if (v === 'contract') setPaymentNote('عقد آجل');
-                  }}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#0F2744]"
-                >
-                  <option value="transfer">تحويل</option>
-                  <option value="cash">كاش</option>
-                  <option value="contract">عقد آجل</option>
-                  <option value="pending">غير محدد</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  تاريخ التحويل
-                </label>
-                <input
-                  type="date"
-                  value={transferDate}
-                  onChange={(e) => setTransferDate(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">ملاحظة الدفع</label>
-                <input
-                  type="text"
-                  value={paymentNote}
-                  onChange={(e) => setPaymentNote(e.target.value)}
-                  placeholder="تحويل / كاش"
+                  placeholder="أي تفاصيل خاصة بالتوصيل أو السحب"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
               </div>
@@ -513,7 +631,7 @@ export function BookingModal({
             <h3 className="text-xs font-bold text-[#0F2744] pb-2 mb-3 border-b border-slate-200">
               4. السائقون والشاحنات
             </h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">سائق التوصيل</label>
                 <input
@@ -521,21 +639,23 @@ export function BookingModal({
                   list="driver-options"
                   value={deliveryDriver}
                   onChange={(e) => handleDeliveryDriverChange(e.target.value)}
-                  placeholder="مثال: شعيب"
+                  placeholder="اختر أو اكتب الاسم"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  شاحنة التوصيل
+                  رقم شاحنة التوصيل
                 </label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  dir="ltr"
                   value={deliveryTruck}
-                  onChange={(e) => setDeliveryTruck(e.target.value)}
-                  placeholder="مثال: 9193"
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                  onChange={(e) => setDeliveryTruck(toEnglishDigits(e.target.value))}
+                  placeholder="9193"
+                  className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
               </div>
 
@@ -546,21 +666,23 @@ export function BookingModal({
                   list="driver-options"
                   value={pickupDriver}
                   onChange={(e) => handlePickupDriverChange(e.target.value)}
-                  placeholder="مثال: بلال"
+                  placeholder="اختر أو اكتب الاسم"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  شاحنة التفريغ
+                  رقم شاحنة التفريغ
                 </label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  dir="ltr"
                   value={pickupTruck}
-                  onChange={(e) => setPickupTruck(e.target.value)}
-                  placeholder="مثال: 3011"
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                  onChange={(e) => setPickupTruck(toEnglishDigits(e.target.value))}
+                  placeholder="3011"
+                  className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
                 />
               </div>
             </div>
@@ -571,6 +693,48 @@ export function BookingModal({
                 </option>
               ))}
             </datalist>
+          </section>
+
+          {/* Optional Advanced Excel Codes */}
+          <section className="border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              {showAdvanced ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+              خيارات إضافية — رموز الإكسيل (اختياري)
+            </button>
+            {showAdvanced && (
+              <div className="mt-3 grid grid-cols-2 max-w-xs gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">رمز E</label>
+                  <input
+                    type="text"
+                    maxLength={10}
+                    value={flagE}
+                    onChange={(e) => setFlagE(e.target.value)}
+                    placeholder="E"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono text-center border border-slate-300 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">رمز N</label>
+                  <input
+                    type="text"
+                    maxLength={10}
+                    value={flagN}
+                    onChange={(e) => setFlagN(e.target.value)}
+                    placeholder="N"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono text-center border border-slate-300 rounded-md"
+                  />
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Footer Actions */}

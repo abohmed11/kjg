@@ -6,6 +6,13 @@ import {
   CONTRACT_STATUS_LABELS,
   formatCurrency,
   formatDisplayDate,
+  formatNumberInput,
+  parseSafeNumber,
+  roundMoney,
+  sanitizeDecimalInput,
+  sanitizeIntInput,
+  sanitizePhoneInput,
+  toEnglishDigits,
   todayISO,
 } from '../utils/calculations';
 
@@ -33,9 +40,9 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
   const [city, setCity] = useState('الدمام');
   const [district, setDistrict] = useState('');
   const [containerSize, setContainerSize] = useState('20 ياردة');
-  const [containerCount, setContainerCount] = useState(1);
-  const [tripPrice, setTripPrice] = useState(460);
-  const [discountPercent, setDiscountPercent] = useState(10);
+  const [containerCountInput, setContainerCountInput] = useState('1');
+  const [tripPriceInput, setTripPriceInput] = useState('460');
+  const [discountPercentInput, setDiscountPercentInput] = useState('10');
   const [includeVat, setIncludeVat] = useState(true);
   const [startDate, setStartDate] = useState(todayISO());
   const [endDate, setEndDate] = useState(addDaysISO(todayISO(), 365));
@@ -54,9 +61,9 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
     setCity('الدمام');
     setDistrict('');
     setContainerSize('20 ياردة');
-    setContainerCount(1);
-    setTripPrice(460);
-    setDiscountPercent(type === 'discounted' ? 10 : 0);
+    setContainerCountInput('1');
+    setTripPriceInput('460');
+    setDiscountPercentInput(type === 'discounted' ? '10' : '0');
     setIncludeVat(true);
     setStartDate(todayISO());
     setEndDate(addDaysISO(todayISO(), 365));
@@ -76,9 +83,9 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
     setCity(c.city || 'الدمام');
     setDistrict(c.district || '');
     setContainerSize(c.containerSize || '20 ياردة');
-    setContainerCount(c.containerCount);
-    setTripPrice(c.tripPrice);
-    setDiscountPercent(c.discountPercent);
+    setContainerCountInput(formatNumberInput(c.containerCount || 1));
+    setTripPriceInput(formatNumberInput(c.tripPrice));
+    setDiscountPercentInput(formatNumberInput(c.discountPercent));
     setIncludeVat(c.includeVat);
     setStartDate(c.startDate);
     setEndDate(c.endDate);
@@ -87,29 +94,41 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
     setModalOpen(true);
   };
 
+  const containerCountNum = Math.max(1, Math.floor(parseSafeNumber(containerCountInput, 1)));
+  const tripPriceNum = parseSafeNumber(tripPriceInput, 0);
+  const discountPercentNum =
+    contractType === 'discounted'
+      ? Math.min(100, parseSafeNumber(discountPercentInput, 0))
+      : 0;
+  const previewSub = roundMoney(containerCountNum * tripPriceNum);
+  const previewAfterDisc = roundMoney(previewSub * (1 - discountPercentNum / 100));
+  const previewTotal = includeVat
+    ? roundMoney(previewAfterDisc * (1 + vatRate / 100))
+    : previewAfterDisc;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
       await onSave(
         {
-          contractNumber,
+          contractNumber: toEnglishDigits(contractNumber).trim(),
           contractType,
-          customerName,
-          commercialReg,
-          taxNumber,
-          phone,
-          city,
-          district,
-          containerSize,
-          containerCount: Number(containerCount) || 1,
-          tripPrice: Number(tripPrice) || 0,
-          discountPercent: contractType === 'discounted' ? Number(discountPercent) || 0 : 0,
+          customerName: customerName.trim(),
+          commercialReg: toEnglishDigits(commercialReg).trim(),
+          taxNumber: toEnglishDigits(taxNumber).trim(),
+          phone: sanitizePhoneInput(phone),
+          city: city.trim(),
+          district: district.trim(),
+          containerSize: containerSize.trim(),
+          containerCount: containerCountNum,
+          tripPrice: tripPriceNum,
+          discountPercent: discountPercentNum,
           includeVat,
           startDate,
-          endDate,
+          endDate: endDate < startDate ? startDate : endDate,
           status,
-          terms,
+          terms: terms.trim(),
         },
         editing?.id
       );
@@ -189,10 +208,13 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
             </thead>
             <tbody className="divide-y divide-slate-200">
               {filtered.map((c, idx) => {
-                const sub = c.containerCount * c.tripPrice;
+                const sub = roundMoney(c.containerCount * c.tripPrice);
+                const safeDisc = Math.min(100, Math.max(0, c.discountPercent || 0));
                 const afterDisc =
-                  c.contractType === 'discounted' ? sub * (1 - c.discountPercent / 100) : sub;
-                const total = c.includeVat ? afterDisc * (1 + vatRate / 100) : afterDisc;
+                  c.contractType === 'discounted' ? roundMoney(sub * (1 - safeDisc / 100)) : sub;
+                const total = c.includeVat
+                  ? roundMoney(afterDisc * (1 + vatRate / 100))
+                  : afterDisc;
                 return (
                   <tr key={c.id} className={idx % 2 === 1 ? 'bg-slate-50/60' : 'bg-white'}>
                     <td className="px-3 py-2.5 text-center font-mono font-semibold text-[#0F2744] border-l border-slate-200">
@@ -313,7 +335,7 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
                     onChange={(e) => {
                       const t = e.target.value as ContractType;
                       setContractType(t);
-                      if (t === 'standard') setDiscountPercent(0);
+                      if (t === 'standard') setDiscountPercentInput('0');
                     }}
                     className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
                   >
@@ -346,10 +368,11 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">رقم الجوال</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="tel"
                     dir="ltr"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => setPhone(sanitizePhoneInput(e.target.value))}
                     className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
@@ -357,18 +380,22 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
                   <label className="block text-xs font-semibold text-slate-700 mb-1">السجل التجاري</label>
                   <input
                     type="text"
+                    inputMode="numeric"
+                    dir="ltr"
                     value={commercialReg}
-                    onChange={(e) => setCommercialReg(e.target.value)}
-                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                    onChange={(e) => setCommercialReg(sanitizeIntInput(e.target.value))}
+                    className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">الرقم الضريبي</label>
                   <input
                     type="text"
+                    inputMode="numeric"
+                    dir="ltr"
                     value={taxNumber}
-                    onChange={(e) => setTaxNumber(e.target.value)}
-                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                    onChange={(e) => setTaxNumber(sanitizeIntInput(e.target.value))}
+                    className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
@@ -402,35 +429,38 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">عدد الحاويات</label>
                   <input
-                    type="number"
-                    min={1}
-                    value={containerCount}
-                    onChange={(e) => setContainerCount(Number(e.target.value))}
-                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    value={containerCountInput}
+                    onChange={(e) => setContainerCountInput(sanitizeIntInput(e.target.value))}
+                    onFocus={(e) => e.target.select()}
+                    className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">سعر الرد (ر.س)</label>
                   <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={tripPrice}
-                    onChange={(e) => setTripPrice(Number(e.target.value))}
-                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    value={tripPriceInput}
+                    onChange={(e) => setTripPriceInput(sanitizeDecimalInput(e.target.value))}
+                    onFocus={(e) => e.target.select()}
+                    className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
                 {contractType === 'discounted' && (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">نسبة الخصم %</label>
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.5"
-                      value={discountPercent}
-                      onChange={(e) => setDiscountPercent(Number(e.target.value))}
-                      className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                      type="text"
+                      inputMode="decimal"
+                      dir="ltr"
+                      value={discountPercentInput}
+                      onChange={(e) => setDiscountPercentInput(sanitizeDecimalInput(e.target.value))}
+                      onFocus={(e) => e.target.select()}
+                      className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                     />
                   </div>
                 )}
@@ -456,14 +486,22 @@ export function ContractsView({ contracts, vatRate, onSave, onDelete, onPrint }:
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeVat}
-                  onChange={(e) => setIncludeVat(e.target.checked)}
-                />
-                إضافة ضريبة القيمة المضافة ({vatRate}%)
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded p-3 text-xs">
+                <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeVat}
+                    onChange={(e) => setIncludeVat(e.target.checked)}
+                  />
+                  إضافة ضريبة القيمة المضافة ({vatRate}%)
+                </label>
+                <div>
+                  الإجمالي التقديري:{' '}
+                  <strong className="font-mono text-sm text-[#0F2744]">
+                    {formatCurrency(previewTotal)}
+                  </strong>
+                </div>
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">شروط وأحكام العقد</label>

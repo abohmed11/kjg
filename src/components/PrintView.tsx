@@ -3,15 +3,20 @@ import {
   formatCurrency,
   formatDisplayDate,
   PAYMENT_METHOD_LABELS,
+  roundMoney,
+  STATUS_LABELS,
+  summarizeDailyReport,
+  summarizeFullReport,
+  todayISO,
 } from '../utils/calculations';
 
 interface PrintViewProps {
   doc: PrintDocument;
   settings: CompanySettings;
-  dailyBookings?: ComputedBooking[];
+  allBookings?: ComputedBooking[];
 }
 
-export function PrintView({ doc, settings, dailyBookings = [] }: PrintViewProps) {
+export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
   if (!doc) return null;
 
   const Header = ({ title, refNumber }: { title: string; refNumber?: string }) => (
@@ -165,11 +170,13 @@ export function PrintView({ doc, settings, dailyBookings = [] }: PrintViewProps)
 
   if (doc.type === 'contract') {
     const c = doc.contract;
-    const subtotal = c.containerCount * c.tripPrice;
-    const discountVal = c.contractType === 'discounted' ? (subtotal * c.discountPercent) / 100 : 0;
-    const afterDiscount = subtotal - discountVal;
-    const vatVal = c.includeVat ? afterDiscount * (settings.vatRate / 100) : 0;
-    const total = afterDiscount + vatVal;
+    const subtotal = roundMoney(c.containerCount * c.tripPrice);
+    const safeDisc = Math.min(100, Math.max(0, c.discountPercent || 0));
+    const discountVal =
+      c.contractType === 'discounted' ? roundMoney((subtotal * safeDisc) / 100) : 0;
+    const afterDiscount = roundMoney(subtotal - discountVal);
+    const vatVal = c.includeVat ? roundMoney(afterDiscount * (settings.vatRate / 100)) : 0;
+    const total = roundMoney(afterDiscount + vatVal);
 
     return (
       <div className="print-only print-area p-8 text-slate-900 bg-white" dir="rtl">
@@ -252,10 +259,10 @@ export function PrintView({ doc, settings, dailyBookings = [] }: PrintViewProps)
 
   if (doc.type === 'quote') {
     const q = doc.quote;
-    const subtotal = q.quantity * q.unitPrice;
-    const afterDiscount = Math.max(0, subtotal - q.discountAmount);
-    const vatVal = q.includeVat ? afterDiscount * (settings.vatRate / 100) : 0;
-    const total = afterDiscount + vatVal;
+    const subtotal = roundMoney(q.quantity * q.unitPrice);
+    const afterDiscount = roundMoney(Math.max(0, subtotal - q.discountAmount));
+    const vatVal = q.includeVat ? roundMoney(afterDiscount * (settings.vatRate / 100)) : 0;
+    const total = roundMoney(afterDiscount + vatVal);
 
     return (
       <div className="print-only print-area p-8 text-slate-900 bg-white" dir="rtl">
@@ -324,45 +331,181 @@ export function PrintView({ doc, settings, dailyBookings = [] }: PrintViewProps)
     );
   }
 
+  if (doc.type === 'full-report') {
+    const full = summarizeFullReport(allBookings);
+    return (
+      <div className="print-only print-area p-6 text-slate-900 bg-white space-y-5" dir="rtl">
+        <Header title={`التقرير المالي والتشغيلي الشامل (${formatDisplayDate(todayISO())})`} />
+
+        <div className="grid grid-cols-4 gap-3 text-xs border border-slate-300 p-3 rounded">
+          <div>إجمالي الحجوزات: <strong className="font-mono">{full.totalBookings}</strong></div>
+          <div>إجمالي المبالغ: <strong className="font-mono">{formatCurrency(full.totalAmount)}</strong></div>
+          <div>إجمالي المحصل: <strong className="font-mono text-emerald-800">{formatCurrency(full.totalCollected)}</strong></div>
+          <div>المتبقي: <strong className="font-mono text-red-700">{formatCurrency(full.totalUnpaid)}</strong></div>
+          <div>نسبة التحصيل: <strong className="font-mono">{full.collectionPercent}%</strong></div>
+          <div>بالخارج: <strong className="font-mono">{full.activeOut}</strong></div>
+          <div>تم تفريغها: <strong className="font-mono">{full.returned}</strong></div>
+          <div>متأخر عن السحب: <strong className="font-mono text-red-700">{full.overdue}</strong></div>
+        </div>
+
+        <div>
+          <h3 className="text-xs font-bold mb-1.5">أولاً: ملخص طرق الدفع</h3>
+          <table className="w-full text-xs border-collapse border border-slate-300">
+            <thead>
+              <tr className="bg-[#0F2744] text-white">
+                <th className="border border-slate-300 p-1.5 text-right">طريقة الدفع</th>
+                <th className="border border-slate-300 p-1.5">العدد</th>
+                <th className="border border-slate-300 p-1.5">المطلوب</th>
+                <th className="border border-slate-300 p-1.5">المحصل</th>
+                <th className="border border-slate-300 p-1.5">المتبقي</th>
+              </tr>
+            </thead>
+            <tbody>
+              {full.paymentMethods.map((pm) => (
+                <tr key={pm.method}>
+                  <td className="border border-slate-300 p-1.5 font-semibold">{pm.label}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{pm.count}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{formatCurrency(pm.amount)}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{formatCurrency(pm.collected)}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{formatCurrency(pm.unpaid)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div>
+          <h3 className="text-xs font-bold mb-1.5">ثانياً: ملخص الأحياء / المناطق</h3>
+          <table className="w-full text-xs border-collapse border border-slate-300">
+            <thead>
+              <tr className="bg-[#0F2744] text-white">
+                <th className="border border-slate-300 p-1.5 text-right">الحي / المنطقة</th>
+                <th className="border border-slate-300 p-1.5">العدد</th>
+                <th className="border border-slate-300 p-1.5">المطلوب</th>
+                <th className="border border-slate-300 p-1.5">المحصل</th>
+                <th className="border border-slate-300 p-1.5">المتبقي</th>
+                <th className="border border-slate-300 p-1.5">نسبة التحصيل</th>
+              </tr>
+            </thead>
+            <tbody>
+              {full.districts.map((d) => (
+                <tr key={d.district}>
+                  <td className="border border-slate-300 p-1.5 font-semibold">{d.district}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{d.count}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{formatCurrency(d.amount)}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{formatCurrency(d.collected)}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{formatCurrency(d.unpaid)}</td>
+                  <td className="border border-slate-300 p-1.5 text-center font-mono">{d.collectionPercent}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {full.drivers.length > 0 && (
+          <div>
+            <h3 className="text-xs font-bold mb-1.5">ثالثاً: مشاوير السائقين</h3>
+            <table className="w-full text-xs border-collapse border border-slate-300">
+              <thead>
+                <tr className="bg-[#0F2744] text-white">
+                  <th className="border border-slate-300 p-1.5 text-right">السائق</th>
+                  <th className="border border-slate-300 p-1.5">توصيل</th>
+                  <th className="border border-slate-300 p-1.5">تفريغ</th>
+                  <th className="border border-slate-300 p-1.5">الإجمالي</th>
+                </tr>
+              </thead>
+              <tbody>
+                {full.drivers.map((d) => (
+                  <tr key={d.name}>
+                    <td className="border border-slate-300 p-1.5 font-semibold">{d.name}</td>
+                    <td className="border border-slate-300 p-1.5 text-center font-mono">{d.deliveries}</td>
+                    <td className="border border-slate-300 p-1.5 text-center font-mono">{d.pickups}</td>
+                    <td className="border border-slate-300 p-1.5 text-center font-mono font-bold">{d.total}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // Daily report print
+  const daily = summarizeDailyReport(allBookings, doc.date);
   return (
-    <div className="print-only print-area p-6 text-slate-900 bg-white" dir="rtl">
+    <div className="print-only print-area p-6 text-slate-900 bg-white space-y-4" dir="rtl">
       <Header title={`التقرير اليومي (${formatDisplayDate(doc.date)})`} />
+
+      <div className="grid grid-cols-5 gap-2 text-xs border border-slate-300 p-3 rounded text-center">
+        <div>توصيلات اليوم: <strong className="font-mono">{daily.deliveredCount}</strong></div>
+        <div>تفريغات اليوم: <strong className="font-mono">{daily.pickedUpCount}</strong></div>
+        <div>كاش: <strong className="font-mono">{formatCurrency(daily.cashCollected)}</strong></div>
+        <div>تحويل: <strong className="font-mono">{formatCurrency(daily.transferCollected)}</strong></div>
+        <div>إجمالي المحصل: <strong className="font-mono">{formatCurrency(daily.totalCollected)}</strong></div>
+      </div>
+
       <table className="w-full text-xs border-collapse border border-slate-300">
         <thead>
           <tr className="bg-[#0F2744] text-white">
+            <th className="border border-slate-300 p-2">نوع الحركة</th>
             <th className="border border-slate-300 p-2">رقم الحاوية</th>
             <th className="border border-slate-300 p-2">العميل</th>
             <th className="border border-slate-300 p-2">الحي</th>
-            <th className="border border-slate-300 p-2">التوصيل</th>
-            <th className="border border-slate-300 p-2">التفريغ</th>
+            <th className="border border-slate-300 p-2">الحالة</th>
             <th className="border border-slate-300 p-2">السائق</th>
             <th className="border border-slate-300 p-2">المبلغ</th>
-            <th className="border border-slate-300 p-2">التحصيل</th>
+            <th className="border border-slate-300 p-2">المحصل</th>
+            <th className="border border-slate-300 p-2">المتبقي</th>
             <th className="border border-slate-300 p-2">الدفع</th>
           </tr>
         </thead>
         <tbody>
-          {dailyBookings.map((b) => (
-            <tr key={b.id}>
-              <td className="border border-slate-300 p-1.5 text-center font-mono">{b.containerNumber}</td>
-              <td className="border border-slate-300 p-1.5">{b.customerName || '—'}</td>
-              <td className="border border-slate-300 p-1.5">{b.district || '—'}</td>
-              <td className="border border-slate-300 p-1.5 text-center font-mono num-ltr">
-                {formatDisplayDate(b.deliveryDate)}
-              </td>
-              <td className="border border-slate-300 p-1.5 text-center font-mono num-ltr">
-                {b.pickupDate ? formatDisplayDate(b.pickupDate) : '—'}
-              </td>
-              <td className="border border-slate-300 p-1.5 text-center">{b.deliveryDriver || '—'}</td>
-              <td className="border border-slate-300 p-1.5 text-center font-mono">{b.amount}</td>
-              <td className="border border-slate-300 p-1.5 text-center font-mono">{b.collected}</td>
-              <td className="border border-slate-300 p-1.5 text-center">
-                {b.paymentNote || PAYMENT_METHOD_LABELS[b.paymentMethod]}
-              </td>
-            </tr>
-          ))}
+          {daily.rows.map((r) => {
+            const b = r.booking;
+            return (
+              <tr key={b.id}>
+                <td className="border border-slate-300 p-1.5 text-center font-semibold">
+                  {r.movementLabels.join(' + ')}
+                </td>
+                <td className="border border-slate-300 p-1.5 text-center font-mono">{b.containerNumber}</td>
+                <td className="border border-slate-300 p-1.5">{b.customerName || '—'}</td>
+                <td className="border border-slate-300 p-1.5">{b.district || '—'}</td>
+                <td className="border border-slate-300 p-1.5 text-center">{STATUS_LABELS[b.status]}</td>
+                <td className="border border-slate-300 p-1.5">{r.driverLabel}</td>
+                <td className="border border-slate-300 p-1.5 text-center font-mono">{formatCurrency(b.amount)}</td>
+                <td className="border border-slate-300 p-1.5 text-center font-mono">
+                  {r.isCollection ? formatCurrency(b.collected) : '—'}
+                </td>
+                <td className="border border-slate-300 p-1.5 text-center font-mono">
+                  {formatCurrency(b.unpaidAmount)}
+                </td>
+                <td className="border border-slate-300 p-1.5 text-center">
+                  {PAYMENT_METHOD_LABELS[b.paymentMethod]}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-bold">
+            <td colSpan={6} className="border border-slate-300 p-2 text-right">
+              إجمالي اليوم ({daily.rows.length} حركة)
+            </td>
+            <td className="border border-slate-300 p-2 text-center font-mono">
+              {formatCurrency(daily.totalAmountForMovements)}
+            </td>
+            <td className="border border-slate-300 p-2 text-center font-mono">
+              {formatCurrency(daily.totalCollected)}
+            </td>
+            <td className="border border-slate-300 p-2 text-center font-mono">
+              {formatCurrency(daily.totalUnpaidForMovements)}
+            </td>
+            <td className="border border-slate-300 p-2 text-center text-[10px]">
+              عقود: {formatCurrency(daily.contractCollected + daily.otherCollected)}
+            </td>
+          </tr>
+        </tfoot>
       </table>
     </div>
   );

@@ -1,7 +1,14 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Download, Plus, Trash2, Upload } from 'lucide-react';
 import type { CompanySettings, ContainerStatus, Driver, FleetContainer } from '../types';
-import { CONTAINER_STATUS_LABELS } from '../utils/calculations';
+import {
+  CONTAINER_STATUS_LABELS,
+  parseSafeNumber,
+  sanitizeDecimalInput,
+  sanitizeIntInput,
+  sanitizePhoneInput,
+  toEnglishDigits,
+} from '../utils/calculations';
 
 interface FleetSettingsViewProps {
   containers: FleetContainer[];
@@ -55,8 +62,8 @@ export function FleetSettingsView({
   // Container form
   const [cntNumber, setCntNumber] = useState('');
   const [cntSize, setCntSize] = useState('12 ياردة');
-  const [bulkStart, setBulkStart] = useState(101);
-  const [bulkCount, setBulkCount] = useState(50);
+  const [bulkStartInput, setBulkStartInput] = useState('101');
+  const [bulkCountInput, setBulkCountInput] = useState('50');
   const [bulking, setBulking] = useState(false);
 
   // Driver form
@@ -71,24 +78,27 @@ export function FleetSettingsView({
   const [phone, setPhone] = useState(settings.phone || '');
   const [city, setCity] = useState(settings.city || '');
   const [address, setAddress] = useState(settings.address || '');
-  const [defaultRentalDays, setDefaultRentalDays] = useState(settings.defaultRentalDays);
-  const [defaultContainerPrice, setDefaultContainerPrice] = useState(settings.defaultContainerPrice);
-  const [defaultTotalContainers, setDefaultTotalContainers] = useState(settings.defaultTotalContainers);
-  const [vatRate, setVatRate] = useState(settings.vatRate);
+  const [defaultRentalDaysInput, setDefaultRentalDaysInput] = useState(String(settings.defaultRentalDays));
+  const [defaultContainerPriceInput, setDefaultContainerPriceInput] = useState(String(settings.defaultContainerPrice));
+  const [defaultTotalContainersInput, setDefaultTotalContainersInput] = useState(String(settings.defaultTotalContainers));
+  const [vatRateInput, setVatRateInput] = useState(String(settings.vatRate));
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
   const handleAddCnt = async (e: FormEvent) => {
     e.preventDefault();
-    if (!cntNumber.trim()) return;
-    await onAddContainer({ containerNumber: cntNumber.trim(), size: cntSize, status: 'available' });
+    const cleaned = toEnglishDigits(cntNumber).trim();
+    if (!cleaned) return;
+    await onAddContainer({ containerNumber: cleaned, size: cntSize, status: 'available' });
     setCntNumber('');
   };
 
   const handleBulk = async () => {
     setBulking(true);
     try {
-      await onBulkGenerateContainers(bulkStart, bulkCount, cntSize);
+      const startNum = Math.max(1, Math.floor(parseSafeNumber(bulkStartInput, 1)));
+      const countNum = Math.min(100, Math.max(1, Math.floor(parseSafeNumber(bulkCountInput, 1))));
+      await onBulkGenerateContainers(startNum, countNum, cntSize);
     } finally {
       setBulking(false);
     }
@@ -97,7 +107,12 @@ export function FleetSettingsView({
   const handleAddDrv = async (e: FormEvent) => {
     e.preventDefault();
     if (!drvName.trim() || !drvTruck.trim()) return;
-    await onAddDriver({ name: drvName.trim(), truckNumber: drvTruck.trim(), phone: drvPhone.trim(), active: true });
+    await onAddDriver({
+      name: drvName.trim(),
+      truckNumber: toEnglishDigits(drvTruck).trim(),
+      phone: sanitizePhoneInput(drvPhone),
+      active: true,
+    });
     setDrvName('');
     setDrvTruck('');
     setDrvPhone('');
@@ -109,16 +124,16 @@ export function FleetSettingsView({
     setSavedNotice(false);
     try {
       await onSaveSettings({
-        companyName,
-        commercialReg,
-        taxNumber,
-        phone,
-        city,
-        address,
-        defaultRentalDays: Number(defaultRentalDays) || 11,
-        defaultContainerPrice: Number(defaultContainerPrice) || 450,
-        defaultTotalContainers: Number(defaultTotalContainers) || 50,
-        vatRate: Number(vatRate) || 15,
+        companyName: companyName.trim(),
+        commercialReg: toEnglishDigits(commercialReg).trim(),
+        taxNumber: toEnglishDigits(taxNumber).trim(),
+        phone: sanitizePhoneInput(phone),
+        city: city.trim(),
+        address: address.trim(),
+        defaultRentalDays: Math.max(1, Math.floor(parseSafeNumber(defaultRentalDaysInput, 11))),
+        defaultContainerPrice: parseSafeNumber(defaultContainerPriceInput, 0),
+        defaultTotalContainers: Math.max(1, Math.floor(parseSafeNumber(defaultTotalContainersInput, 50))),
+        vatRate: Math.min(100, parseSafeNumber(vatRateInput, 15)),
       });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2500);
@@ -192,11 +207,13 @@ export function FleetSettingsView({
                 <label className="block text-xs font-semibold text-slate-700 mb-1">رقم الحاوية</label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  dir="ltr"
                   required
                   value={cntNumber}
-                  onChange={(e) => setCntNumber(e.target.value)}
+                  onChange={(e) => setCntNumber(toEnglishDigits(e.target.value))}
                   placeholder="مثال: 151"
-                  className="w-28 px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                  className="w-28 px-3 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-md"
                 />
               </div>
               <div>
@@ -224,21 +241,25 @@ export function FleetSettingsView({
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">توليد من رقم</label>
                 <input
-                  type="number"
-                  value={bulkStart}
-                  onChange={(e) => setBulkStart(Number(e.target.value))}
-                  className="w-24 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={bulkStartInput}
+                  onChange={(e) => setBulkStartInput(sanitizeIntInput(e.target.value))}
+                  onFocus={(e) => e.target.select()}
+                  className="w-24 px-2.5 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-md"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">العدد</label>
                 <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={bulkCount}
-                  onChange={(e) => setBulkCount(Number(e.target.value))}
-                  className="w-20 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={bulkCountInput}
+                  onChange={(e) => setBulkCountInput(sanitizeIntInput(e.target.value))}
+                  onFocus={(e) => e.target.select()}
+                  className="w-20 px-2.5 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-md"
                 />
               </div>
               <button
@@ -317,20 +338,23 @@ export function FleetSettingsView({
               <label className="block text-xs font-semibold text-slate-700 mb-1">رقم الشاحنة *</label>
               <input
                 type="text"
+                inputMode="numeric"
+                dir="ltr"
                 required
                 value={drvTruck}
-                onChange={(e) => setDrvTruck(e.target.value)}
+                onChange={(e) => setDrvTruck(toEnglishDigits(e.target.value))}
                 placeholder="مثال: 9193"
-                className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                className="px-3 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">رقم الجوال</label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 dir="ltr"
                 value={drvPhone}
-                onChange={(e) => setDrvPhone(e.target.value)}
+                onChange={(e) => setDrvPhone(sanitizePhoneInput(e.target.value))}
                 placeholder="0501239193"
                 className="px-3 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-md"
               />
@@ -397,27 +421,32 @@ export function FleetSettingsView({
               <label className="block text-xs font-semibold text-slate-700 mb-1">السجل التجاري</label>
               <input
                 type="text"
+                inputMode="numeric"
+                dir="ltr"
                 value={commercialReg}
-                onChange={(e) => setCommercialReg(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                onChange={(e) => setCommercialReg(sanitizeIntInput(e.target.value))}
+                className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">الرقم الضريبي</label>
               <input
                 type="text"
+                inputMode="numeric"
+                dir="ltr"
                 value={taxNumber}
-                onChange={(e) => setTaxNumber(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                onChange={(e) => setTaxNumber(sanitizeIntInput(e.target.value))}
+                className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">رقم الهاتف</label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 dir="ltr"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => setPhone(sanitizePhoneInput(e.target.value))}
                 className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
@@ -442,42 +471,49 @@ export function FleetSettingsView({
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">أيام الإيجار الافتراضية</label>
               <input
-                type="number"
-                min={1}
-                value={defaultRentalDays}
-                onChange={(e) => setDefaultRentalDays(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                type="text"
+                inputMode="numeric"
+                dir="ltr"
+                value={defaultRentalDaysInput}
+                onChange={(e) => setDefaultRentalDaysInput(sanitizeIntInput(e.target.value))}
+                onFocus={(e) => e.target.select()}
+                className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">السعر الافتراضي للرد (ر.س)</label>
               <input
-                type="number"
-                min={0}
-                value={defaultContainerPrice}
-                onChange={(e) => setDefaultContainerPrice(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
+                value={defaultContainerPriceInput}
+                onChange={(e) => setDefaultContainerPriceInput(sanitizeDecimalInput(e.target.value))}
+                onFocus={(e) => e.target.select()}
+                className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">عدد الحاويات الافتراضي (في حال عدم التوليد)</label>
               <input
-                type="number"
-                min={1}
-                value={defaultTotalContainers}
-                onChange={(e) => setDefaultTotalContainers(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                type="text"
+                inputMode="numeric"
+                dir="ltr"
+                value={defaultTotalContainersInput}
+                onChange={(e) => setDefaultTotalContainersInput(sanitizeIntInput(e.target.value))}
+                onFocus={(e) => e.target.select()}
+                className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">نسبة الضريبة %</label>
               <input
-                type="number"
-                min={0}
-                max={100}
-                value={vatRate}
-                onChange={(e) => setVatRate(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
+                value={vatRateInput}
+                onChange={(e) => setVatRateInput(sanitizeDecimalInput(e.target.value))}
+                onFocus={(e) => e.target.select()}
+                className="w-full px-3 py-2 text-sm font-mono text-right border border-slate-300 rounded-md"
               />
             </div>
           </div>

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BarChart3,
   CalendarCheck,
+  ClipboardCheck,
   ClipboardList,
-  CreditCard,
+  Clock,
   FileSignature,
   FileSpreadsheet,
   FileText,
@@ -12,8 +12,6 @@ import {
   Plus,
   Receipt,
   Settings,
-  Shield,
-  ShieldCheck,
   Table2,
   Truck,
   X,
@@ -36,9 +34,11 @@ import type {
   QuoteStatus,
 } from './types';
 import {
+  buildOperationalAlerts,
   buildRollingSchedule,
   computeBooking,
   computeFleetStats,
+  formatLiveArabicClock,
   todayISO,
 } from './utils/calculations';
 import {
@@ -52,6 +52,7 @@ import {
 } from './services/localStore';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FleetSummaryBar } from './components/FleetSummaryBar';
+import { AlertsBanner } from './components/AlertsBanner';
 import { BookingModal } from './components/BookingModal';
 import { CollectPaymentModal, PickupModal } from './components/ActionModals';
 import { BookingsSheetView } from './components/BookingsSheetView';
@@ -59,15 +60,6 @@ import { ContractsView } from './components/ContractsView';
 import { QuotesView } from './components/QuotesView';
 import { ReportsView } from './components/ReportsView';
 import { FleetSettingsView } from './components/FleetSettingsView';
-import { FawryBookingView } from './components/FawryBookingView';
-import { FawrySettingsView } from './components/FawrySettingsView';
-import { ActivationLockScreen } from './components/ActivationLockScreen';
-import { SuperAdminLicensesView } from './components/SuperAdminLicensesView';
-import { getDeviceFingerprint } from './utils/deviceFingerprint';
-import {
-  activateLicenseOnDevice,
-  subscribeDeviceLicense,
-} from './services/licenseService';
 import { PrintView } from './components/PrintView';
 
 interface NavItem {
@@ -79,23 +71,17 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'daily-booking', label: 'الحجز اليومي', subtitle: 'إدارة الحجوزات وجدول التفريغ (محفوظ محلياً)', icon: CalendarCheck },
-  { id: 'pickup', label: 'تفريغ', subtitle: 'الحاويات المطلوب سحبها وتفريغها', icon: ClipboardList, accent: 'text-red-300' },
-  { id: 'delivery', label: 'توصيل', subtitle: 'أوامر التوصيل ومتابعة السائقين', icon: Truck },
+  { id: 'daily-booking', label: 'الحجز اليومي', subtitle: 'إدارة الحجوزات وجدول السحب والتسليم الأسبوعي', icon: CalendarCheck },
+  { id: 'pickup', label: 'تفريغ', subtitle: 'الحاويات المطلوب سحبها وتفريغها مرتبة بالأكثر تأخيراً', icon: ClipboardList, accent: 'text-red-300' },
+  { id: 'delivery', label: 'توصيل', subtitle: 'أوامر التوصيل ومتابعة السائقين والشاحنات', icon: Truck },
   { id: 'receipts', label: 'الإيصالات', subtitle: 'التحصيل والسداد وسندات القبض', icon: Receipt, accent: 'text-emerald-300' },
   { id: 'detailed', label: 'التفصيلي', subtitle: 'الجدول الكامل بكافة أعمدة الإكسيل', icon: Table2 },
   { id: 'contracts', label: 'العقود', subtitle: 'عقود مع خصم وعقود بدون خصم', icon: FileSignature },
   { id: 'quotes', label: 'عروض الأسعار', subtitle: 'إنشاء وطباعة عروض الأسعار للعملاء', icon: FileText },
   { id: 'daily-report', label: 'التقرير اليومي', subtitle: 'ملخص حركات وتحصيل يوم محدد', icon: FileSpreadsheet },
-  { id: 'report', label: 'التقرير الشامل', subtitle: 'الإحصائيات والرسوم البيانية وإنتاجية السائقين', icon: BarChart3, accent: 'text-violet-300' },
-  { id: 'fawry-booking', label: 'حجز ودفع فوري', subtitle: 'حجز العميل وإصدار رقم مرجعي للدفع في أي منفذ فوري', icon: CreditCard, accent: 'text-amber-300' },
-  { id: 'fawry-settings', label: 'إعدادات فوري للتاجر', subtitle: 'بيانات فوري المشفرة وإدارة الخدمات والـ Webhook', icon: ShieldCheck, accent: 'text-sky-300' },
-  { id: 'super-admin', label: 'إدارة التراخيص', subtitle: 'لوحة المشرف العام لتوليد وإلغاء أكواد التفعيل', icon: Shield, accent: 'text-amber-200' },
+  { id: 'report', label: 'التقرير الشامل', subtitle: 'ملخص مالي واضح حسب طرق الدفع والأحياء والسائقين والمستحقات', icon: ClipboardCheck, accent: 'text-violet-300' },
   { id: 'fleet', label: 'الأسطول والنسخ الاحتياطي', subtitle: 'الحاويات، السائقون، حفظ واستعادة نسخة محلية', icon: Settings },
 ];
-
-// Temporarily paused while finishing the full system; switch to true to re-enable the activation lock screen.
-const LICENSE_GATE_ENABLED = false;
 
 function AppContent() {
   const [initial] = useState(() => loadLocalWorkspace());
@@ -107,16 +93,17 @@ function AppContent() {
   const [settings, setSettings] = useState<CompanySettings>(initial.settings || DEFAULT_LOCAL_SETTINGS);
   const [lastSavedAt, setLastSavedAt] = useState<string>(initial.lastSavedAt);
 
-  // Per-merchant Fawry Bearer token kept strictly in JS/React memory
-  const [merchantToken, setMerchantToken] = useState<string | null>(null);
+  // Real-time local clock (updates every second; auto-rolls over date at midnight)
+  const [liveClock, setLiveClock] = useState(() => formatLiveArabicClock(new Date()));
 
-  // Device Fingerprint & License Verification State
-  const [deviceId, setDeviceId] = useState<string>('');
-  const [licenseChecking, setLicenseChecking] = useState(LICENSE_GATE_ENABLED);
-  const [isLicensed, setIsLicensed] = useState(!LICENSE_GATE_ENABLED);
-  const [licenseLockReason, setLicenseLockReason] = useState<string | null>(null);
-  const [licenseExpiresAtMs, setLicenseExpiresAtMs] = useState<number | null>(null);
-  const [showStandaloneAdmin, setShowStandaloneAdmin] = useState(false);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setLiveClock(formatLiveArabicClock(new Date()));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const currentDayIso = liveClock.isoDate || todayISO();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('daily-booking');
   const [selectedScheduleDate, setSelectedScheduleDate] = useState<string | null>(null);
@@ -138,66 +125,6 @@ function AppContent() {
     }, 2800);
   }, []);
 
-  // Initialize Device Fingerprint & subscribe in real time to Firestore license state
-  useEffect(() => {
-    let active = true;
-    let unsub: (() => void) | undefined;
-    void (async () => {
-      const fp = await getDeviceFingerprint();
-      if (!active) return;
-      setDeviceId(fp);
-      if (!LICENSE_GATE_ENABLED) {
-        setIsLicensed(true);
-        setLicenseChecking(false);
-        return;
-      }
-      unsub = subscribeDeviceLicense(fp, (state) => {
-        if (!active) return;
-        setIsLicensed(state.valid);
-        setLicenseLockReason(state.message);
-        setLicenseExpiresAtMs(state.expiresAtMs);
-        setLicenseChecking(false);
-      });
-    })();
-    return () => {
-      active = false;
-      if (unsub) unsub();
-    };
-  }, []);
-
-  // Zero-read local expiry watcher (locks immediately once expiry timestamp passes)
-  useEffect(() => {
-    if (!LICENSE_GATE_ENABLED || !isLicensed || licenseExpiresAtMs === null) return;
-    const interval = setInterval(() => {
-      if (Date.now() > licenseExpiresAtMs) {
-        setIsLicensed(false);
-        setLicenseLockReason('انتهت مدة الترخيص لهذا الجهاز. يرجى التجديد وإدخال كود تفعيل جديد.');
-      }
-    }, 30000);
-    return () => clearInterval(interval);
-  }, [isLicensed, licenseExpiresAtMs]);
-
-  const handleActivateLicense = useCallback(
-    async (licenseKey: string): Promise<{ ok: boolean; error?: string }> => {
-      if (!deviceId) return { ok: false, error: 'جاري قراءة بصمة الجهاز، حاول مجدداً.' };
-      try {
-        const result = await activateLicenseOnDevice(licenseKey, deviceId);
-        if (!result.ok) {
-          return { ok: false, error: result.error || 'تعذر تفعيل الكود.' };
-        }
-        setIsLicensed(true);
-        setLicenseLockReason(null);
-        setLicenseExpiresAtMs(result.expiresAt ? new Date(result.expiresAt).getTime() : null);
-        setShowStandaloneAdmin(false);
-        showToast('تم تفعيل النظام بنجاح على هذا الجهاز');
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'تعذر الاتصال بقاعدة بيانات التراخيص. تحقق من الإنترنت وحاول مجدداً.' };
-      }
-    },
-    [deviceId, showToast]
-  );
-
   // Automatic save to local computer storage on every data change
   useEffect(() => {
     const savedAt = saveLocalWorkspace({
@@ -211,10 +138,10 @@ function AppContent() {
     setLastSavedAt(savedAt);
   }, [bookingsRaw, containers, drivers, contracts, quotes, settings]);
 
-  // Computed Excel formula equivalents
+  // Computed Excel formula equivalents synced to real-time currentDayIso
   const computedBookings = useMemo(
-    () => bookingsRaw.map((b) => computeBooking(b)),
-    [bookingsRaw]
+    () => bookingsRaw.map((b) => computeBooking(b, currentDayIso)),
+    [bookingsRaw, currentDayIso]
   );
 
   const fleetStats = useMemo(
@@ -223,8 +150,13 @@ function AppContent() {
   );
 
   const rollingSchedule = useMemo(
-    () => buildRollingSchedule(computedBookings, todayISO(), 12),
-    [computedBookings]
+    () => buildRollingSchedule(computedBookings, currentDayIso, 12),
+    [computedBookings, currentDayIso]
+  );
+
+  const operationalAlerts = useMemo(
+    () => buildOperationalAlerts(computedBookings, currentDayIso),
+    [computedBookings, currentDayIso]
   );
 
   const overdueCount = useMemo(
@@ -481,44 +413,7 @@ function AppContent() {
     activeTab
   );
 
-  const printDailyBookings =
-    printDoc?.type === 'daily-report'
-      ? computedBookings.filter(
-          (b) =>
-            b.deliveryDate === printDoc.date ||
-            b.pickupDate === printDoc.date ||
-            b.transferDate === printDoc.date
-        )
-      : [];
-
-  if (showStandaloneAdmin) {
-    return (
-      <SuperAdminLicensesView
-        currentDeviceId={deviceId}
-        onBack={() => setShowStandaloneAdmin(false)}
-        standalone
-      />
-    );
-  }
-
-  if (LICENSE_GATE_ENABLED && licenseChecking) {
-    return (
-      <div className="min-h-screen bg-[#0F2744] text-white flex items-center justify-center text-sm" dir="rtl">
-        جاري التحقق من ترخيص هذا الجهاز...
-      </div>
-    );
-  }
-
-  if (LICENSE_GATE_ENABLED && !isLicensed) {
-    return (
-      <ActivationLockScreen
-        deviceId={deviceId}
-        lockReason={licenseLockReason}
-        onActivate={handleActivateLicense}
-        onOpenSuperAdmin={() => setShowStandaloneAdmin(true)}
-      />
-    );
-  }
+  const showAlertsBanner = ['daily-booking', 'pickup', 'delivery'].includes(activeTab);
 
   return (
     <div className="min-h-screen bg-[#F4F6F9] text-slate-900 flex" dir="rtl">
@@ -633,20 +528,62 @@ function AppContent() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingBooking(null);
-              setBookingModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F2744] text-white text-xs font-semibold rounded-md hover:bg-[#17385F] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            حجز حاوية جديد
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Live Local Date & Time */}
+            <div className="hidden md:flex items-center gap-2.5 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-xs">
+              <Clock className="w-3.5 h-3.5 text-[#0F2744] shrink-0" />
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <span className="font-semibold text-slate-800">{liveClock.weekday}</span>
+                <span className="font-mono text-slate-600 num-ltr tabular-nums">{liveClock.dateText}</span>
+                <span className="text-slate-300">|</span>
+                <span className="font-mono font-bold text-[#0F2744] num-ltr tabular-nums">
+                  {liveClock.timeText}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingBooking(null);
+                setBookingModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F2744] text-white text-xs font-semibold rounded-md hover:bg-[#17385F] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              حجز حاوية جديد
+            </button>
+          </div>
         </header>
 
+        {/* Compact live clock bar for mobile */}
+        <div className="md:hidden px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] text-slate-700">
+          <span className="font-semibold">{liveClock.weekday} · <span className="font-mono num-ltr">{liveClock.dateText}</span></span>
+          <span className="font-mono font-bold text-[#0F2744] num-ltr tabular-nums">{liveClock.timeText}</span>
+        </div>
+
         <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
+          {showAlertsBanner && (
+            <AlertsBanner
+              alerts={operationalAlerts}
+              onSelectDate={(iso) => {
+                setSelectedScheduleDate(iso);
+                if (activeTab !== 'daily-booking' && activeTab !== 'delivery') {
+                  setActiveTab('daily-booking');
+                }
+              }}
+              onOpenPickup={(b) => setPickupTarget(b)}
+              onEditBooking={(b) => {
+                setEditingBooking(b);
+                setBookingModalOpen(true);
+              }}
+              onGoToPickupTab={() => {
+                setSelectedScheduleDate(null);
+                setActiveTab('pickup');
+              }}
+            />
+          )}
+
           {showSummaryBar && (
             <FleetSummaryBar
               stats={fleetStats}
@@ -711,24 +648,8 @@ function AppContent() {
               mode={activeTab}
               bookings={computedBookings}
               onPrintDaily={(date) => triggerPrint({ type: 'daily-report', date })}
+              onPrintFull={() => triggerPrint({ type: 'full-report' })}
             />
-          )}
-
-          {activeTab === 'fawry-booking' && (
-            <FawryBookingView
-              onGoToMerchantSettings={() => setActiveTab('fawry-settings')}
-            />
-          )}
-
-          {activeTab === 'fawry-settings' && (
-            <FawrySettingsView
-              token={merchantToken}
-              onTokenChange={setMerchantToken}
-            />
-          )}
-
-          {activeTab === 'super-admin' && (
-            <SuperAdminLicensesView currentDeviceId={deviceId} />
           )}
 
           {activeTab === 'fleet' && (
@@ -781,7 +702,7 @@ function AppContent() {
       />
 
       {/* Print-Only View */}
-      <PrintView doc={printDoc} settings={settings} dailyBookings={printDailyBookings} />
+      <PrintView doc={printDoc} settings={settings} allBookings={computedBookings} />
 
       {/* Toast Feedback */}
       {toast && (

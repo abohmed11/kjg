@@ -89,22 +89,79 @@ export function formatDisplayDate(dateStr?: string): string {
   return `${d}/${m}/${y}`;
 }
 
+/**
+ * Converts Arabic-Indic (٠-٩) and Persian (۰-۹) digits to Western English digits (0-9)
+ * and normalizes Arabic decimal separator (٫) to a dot (.).
+ */
+export function toEnglishDigits(value: string): string {
+  return String(value ?? '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.');
+}
+
+export function sanitizeIntInput(value: string): string {
+  return toEnglishDigits(value).replace(/[^\d]/g, '');
+}
+
+export function sanitizeDecimalInput(value: string): string {
+  const normalized = toEnglishDigits(value).replace(/،/g, '.').replace(/[^0-9.]/g, '');
+  const dotIdx = normalized.indexOf('.');
+  if (dotIdx === -1) return normalized;
+  const intPart = normalized.slice(0, dotIdx);
+  const decPart = normalized.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2);
+  return `${intPart}.${decPart}`;
+}
+
+export function sanitizePhoneInput(value: string): string {
+  const normalized = toEnglishDigits(value);
+  const hasPlus = normalized.trim().startsWith('+');
+  const digits = normalized.replace(/[^\d]/g, '');
+  return hasPlus ? `+${digits}` : digits;
+}
+
+export function parseSafeNumber(value: string | number | null | undefined, min = 0): number {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return min;
+    return Math.max(min, Math.round(value * 100) / 100);
+  }
+  const cleaned = sanitizeDecimalInput(String(value ?? ''));
+  if (!cleaned) return min;
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed)) return min;
+  return Math.max(min, Math.round(parsed * 100) / 100);
+}
+
+export function formatNumberInput(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '';
+  return String(value);
+}
+
+export function roundMoney(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value * 100) / 100;
+}
+
 export function formatCurrency(value: number): string {
-  return `${Number(value || 0).toLocaleString('en-US', {
+  return `${roundMoney(value || 0).toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })} ر.س`;
 }
 
 export function formatPlainNumber(value: number): string {
-  return Number(value || 0).toLocaleString('en-US', {
+  return roundMoney(value || 0).toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });
 }
 
 export function computeBooking(booking: Booking, refDate = todayISO()): ComputedBooking {
-  const calculatedPickupDate = addDaysISO(booking.deliveryDate, booking.requiredDays || 0);
+  const safeRequiredDays = Math.max(0, Math.floor(parseSafeNumber(booking.requiredDays, 0)));
+  const safeAmount = parseSafeNumber(booking.amount, 0);
+  const safeCollected = parseSafeNumber(booking.collected, 0);
+
+  const calculatedPickupDate = addDaysISO(booking.deliveryDate, safeRequiredDays);
   const hasActualPickup = Boolean(booking.pickupDate && booking.pickupDate.length === 10);
   const actualDays = hasActualPickup
     ? Math.max(0, diffDaysISO(booking.deliveryDate, booking.pickupDate!))
@@ -117,11 +174,14 @@ export function computeBooking(booking: Booking, refDate = todayISO()): Computed
     ? diffDaysISO(calculatedPickupDate, hasActualPickup ? booking.pickupDate! : refDate)
     : 0;
 
-  const unpaidAmount = Math.max(0, Number(booking.amount || 0) - Number(booking.collected || 0));
+  const unpaidAmount = roundMoney(Math.max(0, safeAmount - safeCollected));
   const needsPickupAlert = booking.status === 'out' && delayDays >= 0;
 
   return {
     ...booking,
+    requiredDays: safeRequiredDays,
+    amount: safeAmount,
+    collected: safeCollected,
     calculatedPickupDate,
     actualDays,
     delayDays,
@@ -134,8 +194,11 @@ export interface DayScheduleCell {
   iso: string;
   shortLabel: string;
   weekday: string;
-  scheduledCount: number;
+  dayTag: string | null; // 'اليوم' | 'بكرا' | null
+  scheduledCount: number; // Pickups due (out & calculatedPickupDate === iso)
+  deliveryCount: number; // Deliveries scheduled/set on iso
   isToday: boolean;
+  isTomorrow: boolean;
 }
 
 export function buildRollingSchedule(
@@ -151,15 +214,110 @@ export function buildRollingSchedule(
     const scheduledCount = bookings.filter(
       (b) => b.status === 'out' && b.calculatedPickupDate === iso
     ).length;
+    const deliveryCount = bookings.filter(
+      (b) => b.status !== 'returned' && b.deliveryDate === iso
+    ).length;
     cells.push({
       iso,
       shortLabel: `${m}/${d}`,
       weekday,
+      dayTag: i === 0 ? 'اليوم' : i === 1 ? 'بكرا' : null,
       scheduledCount,
+      deliveryCount,
       isToday: i === 0,
+      isTomorrow: i === 1,
     });
   }
   return cells;
+}
+
+export interface OperationalAlerts {
+  todayIso: string;
+  tomorrowIso: string;
+  tomorrowWeekday: string;
+  overduePickups: ComputedBooking[];
+  dueTodayPickups: ComputedBooking[];
+  dueTomorrowPickups: ComputedBooking[];
+  expiringSoonPickups: ComputedBooking[]; // 2 to 3 days remaining
+  deliveriesToday: ComputedBooking[];
+  deliveriesTomorrow: ComputedBooking[];
+}
+
+export function buildOperationalAlerts(
+  bookings: ComputedBooking[],
+  refDate = todayISO()
+): OperationalAlerts {
+  const tomorrowIso = addDaysISO(refDate, 1);
+  const [ty, tm, td] = tomorrowIso.split('-').map(Number);
+  const tomorrowWeekday = ARABIC_DAYS[new Date(Date.UTC(ty, tm - 1, td)).getUTCDay()];
+
+  const overduePickups = bookings
+    .filter((b) => b.status === 'out' && b.calculatedPickupDate && b.calculatedPickupDate < refDate)
+    .sort((a, b) => b.delayDays - a.delayDays);
+
+  const dueTodayPickups = bookings.filter(
+    (b) => b.status === 'out' && b.calculatedPickupDate === refDate
+  );
+
+  const dueTomorrowPickups = bookings.filter(
+    (b) => b.status === 'out' && b.calculatedPickupDate === tomorrowIso
+  );
+
+  const expiringSoonPickups = bookings
+    .filter((b) => {
+      if (b.status !== 'out' || !b.calculatedPickupDate) return false;
+      const diff = diffDaysISO(refDate, b.calculatedPickupDate);
+      return diff >= 2 && diff <= 3;
+    })
+    .sort((a, b) => a.calculatedPickupDate.localeCompare(b.calculatedPickupDate));
+
+  const deliveriesToday = bookings.filter(
+    (b) => b.status !== 'returned' && b.deliveryDate === refDate
+  );
+
+  const deliveriesTomorrow = bookings.filter(
+    (b) => b.status !== 'returned' && b.deliveryDate === tomorrowIso
+  );
+
+  return {
+    todayIso: refDate,
+    tomorrowIso,
+    tomorrowWeekday,
+    overduePickups,
+    dueTodayPickups,
+    dueTomorrowPickups,
+    expiringSoonPickups,
+    deliveriesToday,
+    deliveriesTomorrow,
+  };
+}
+
+export function formatLiveArabicClock(now: Date): {
+  weekday: string;
+  dateText: string;
+  timeText: string;
+  isoDate: string;
+} {
+  const weekday = ARABIC_DAYS[now.getDay()];
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const dateText = `${d}/${m}/${y}`;
+
+  const hours24 = now.getHours();
+  const period = hours24 >= 12 ? 'م' : 'ص';
+  const hours12 = hours24 % 12 || 12;
+  const hh = String(hours12).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  const timeText = `${hh}:${mm}:${ss} ${period}`;
+
+  return {
+    weekday,
+    dateText,
+    timeText,
+    isoDate: `${y}-${m}-${d}`,
+  };
 }
 
 export interface FleetStats {
@@ -265,15 +423,304 @@ export function exportBookingsToExcelCSV(bookings: ComputedBooking[], filename =
     b.needsPickupAlert ? 'يجب التفريغ' : 'طبيعي',
   ]);
 
+  exportRowsToExcelCSV(headers, rows, `${filename}_${todayISO()}`);
+}
+
+export function exportRowsToExcelCSV(
+  headers: string[],
+  rows: Array<Array<string | number | null | undefined>>,
+  filename: string
+): void {
   const csvLines = [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
   // UTF-8 BOM ensures Arabic displays properly in Microsoft Excel
   const blob = new Blob(['\uFEFF' + csvLines], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `${filename}_${todayISO()}.csv`;
+  link.download = `${filename}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+/**
+ * Returns the date a collected payment should be attributed to.
+ * Prefers explicit transferDate; if missing while money was collected, falls back to deliveryDate
+ * so no collected funds ever disappear from daily reports.
+ */
+export function effectivePaymentDate(b: ComputedBooking): { date: string; isFallback: boolean } {
+  if (b.collected <= 0) return { date: '', isFallback: false };
+  if (b.transferDate && b.transferDate.length === 10) {
+    return { date: b.transferDate, isFallback: false };
+  }
+  if (b.deliveryDate && b.deliveryDate.length === 10) {
+    return { date: b.deliveryDate, isFallback: true };
+  }
+  return { date: '', isFallback: false };
+}
+
+export interface DailyReportRow {
+  booking: ComputedBooking;
+  isDelivery: boolean;
+  isPickup: boolean;
+  isCollection: boolean;
+  collectedUsedFallbackDate: boolean;
+  movementLabels: string[];
+  driverLabel: string;
+}
+
+export interface DailyReportSummary {
+  date: string;
+  rows: DailyReportRow[];
+  deliveredCount: number;
+  pickedUpCount: number;
+  collectionCount: number;
+  cashCollected: number;
+  transferCollected: number;
+  contractCollected: number;
+  otherCollected: number;
+  totalCollected: number;
+  totalAmountForMovements: number;
+  totalUnpaidForMovements: number;
+  usedFallbackCount: number;
+}
+
+export function summarizeDailyReport(
+  bookings: ComputedBooking[],
+  date: string
+): DailyReportSummary {
+  const rows: DailyReportRow[] = [];
+  let deliveredCount = 0;
+  let pickedUpCount = 0;
+  let collectionCount = 0;
+  let cashCollected = 0;
+  let transferCollected = 0;
+  let contractCollected = 0;
+  let otherCollected = 0;
+  let totalAmountForMovements = 0;
+  let totalUnpaidForMovements = 0;
+  let usedFallbackCount = 0;
+
+  for (const b of bookings) {
+    const isDelivery = b.deliveryDate === date;
+    const isPickup = b.pickupDate === date;
+    const payInfo = effectivePaymentDate(b);
+    const isCollection = payInfo.date === date && b.collected > 0;
+
+    if (!isDelivery && !isPickup && !isCollection) continue;
+
+    const movementLabels: string[] = [];
+    if (isDelivery) {
+      movementLabels.push('توصيل');
+      deliveredCount += 1;
+    }
+    if (isPickup) {
+      movementLabels.push('تفريغ');
+      pickedUpCount += 1;
+    }
+    if (isCollection) {
+      movementLabels.push('تحصيل');
+      collectionCount += 1;
+      if (payInfo.isFallback) usedFallbackCount += 1;
+      if (b.paymentMethod === 'cash') cashCollected = roundMoney(cashCollected + b.collected);
+      else if (b.paymentMethod === 'transfer') transferCollected = roundMoney(transferCollected + b.collected);
+      else if (b.paymentMethod === 'contract') contractCollected = roundMoney(contractCollected + b.collected);
+      else otherCollected = roundMoney(otherCollected + b.collected);
+    }
+
+    totalAmountForMovements = roundMoney(totalAmountForMovements + b.amount);
+    totalUnpaidForMovements = roundMoney(totalUnpaidForMovements + b.unpaidAmount);
+
+    const driverParts: string[] = [];
+    if (isDelivery && b.deliveryDriver) driverParts.push(`توصيل: ${b.deliveryDriver}`);
+    if (isPickup && b.pickupDriver) driverParts.push(`تفريغ: ${b.pickupDriver}`);
+    if (driverParts.length === 0) {
+      const fallback = b.pickupDriver || b.deliveryDriver;
+      if (fallback) driverParts.push(fallback);
+    }
+
+    rows.push({
+      booking: b,
+      isDelivery,
+      isPickup,
+      isCollection,
+      collectedUsedFallbackDate: isCollection && payInfo.isFallback,
+      movementLabels,
+      driverLabel: driverParts.join(' · ') || '—',
+    });
+  }
+
+  const totalCollected = roundMoney(
+    cashCollected + transferCollected + contractCollected + otherCollected
+  );
+
+  return {
+    date,
+    rows,
+    deliveredCount,
+    pickedUpCount,
+    collectionCount,
+    cashCollected,
+    transferCollected,
+    contractCollected,
+    otherCollected,
+    totalCollected,
+    totalAmountForMovements,
+    totalUnpaidForMovements,
+    usedFallbackCount,
+  };
+}
+
+export interface PaymentMethodSummaryRow {
+  method: string;
+  label: string;
+  count: number;
+  amount: number;
+  collected: number;
+  unpaid: number;
+  sharePercent: number;
+}
+
+export interface DistrictSummaryRow {
+  district: string;
+  count: number;
+  amount: number;
+  collected: number;
+  unpaid: number;
+  collectionPercent: number;
+}
+
+export interface DriverSummaryRow {
+  name: string;
+  deliveries: number;
+  pickups: number;
+  total: number;
+}
+
+export interface FullReportSummary {
+  totalBookings: number;
+  totalAmount: number;
+  totalCollected: number;
+  totalUnpaid: number;
+  collectionPercent: number;
+  activeOut: number;
+  returned: number;
+  scheduled: number;
+  overdue: number;
+  paymentMethods: PaymentMethodSummaryRow[];
+  districts: DistrictSummaryRow[];
+  drivers: DriverSummaryRow[];
+  driverTotals: { deliveries: number; pickups: number; total: number };
+  unpaidBookings: ComputedBooking[];
+}
+
+export function summarizeFullReport(bookings: ComputedBooking[]): FullReportSummary {
+  const totalBookings = bookings.length;
+  const totalAmount = roundMoney(bookings.reduce((s, b) => s + b.amount, 0));
+  const totalCollected = roundMoney(bookings.reduce((s, b) => s + b.collected, 0));
+  const totalUnpaid = roundMoney(bookings.reduce((s, b) => s + b.unpaidAmount, 0));
+  const collectionPercent =
+    totalAmount > 0 ? roundMoney(Math.min(100, (totalCollected / totalAmount) * 100)) : 0;
+
+  const activeOut = bookings.filter((b) => b.status === 'out').length;
+  const returned = bookings.filter((b) => b.status === 'returned').length;
+  const scheduled = bookings.filter((b) => b.status === 'scheduled').length;
+  const overdue = bookings.filter((b) => b.needsPickupAlert).length;
+
+  // Payment methods breakdown
+  const pmKeys: Array<'cash' | 'transfer' | 'contract' | 'pending'> = [
+    'cash',
+    'transfer',
+    'contract',
+    'pending',
+  ];
+  const paymentMethods: PaymentMethodSummaryRow[] = pmKeys.map((method) => {
+    const group = bookings.filter((b) => (b.paymentMethod || 'pending') === method);
+    const amount = roundMoney(group.reduce((s, b) => s + b.amount, 0));
+    const collected = roundMoney(group.reduce((s, b) => s + b.collected, 0));
+    const unpaid = roundMoney(group.reduce((s, b) => s + b.unpaidAmount, 0));
+    const sharePercent =
+      totalCollected > 0 ? roundMoney((collected / totalCollected) * 100) : 0;
+    return {
+      method,
+      label: PAYMENT_METHOD_LABELS[method] || method,
+      count: group.length,
+      amount,
+      collected,
+      unpaid,
+      sharePercent,
+    };
+  });
+
+  // Districts summary (replaces BarChart!)
+  const districtMap = new Map<string, { count: number; amount: number; collected: number; unpaid: number }>();
+  for (const b of bookings) {
+    const key = b.district?.trim() || 'غير محدد';
+    const curr = districtMap.get(key) || { count: 0, amount: 0, collected: 0, unpaid: 0 };
+    curr.count += 1;
+    curr.amount = roundMoney(curr.amount + b.amount);
+    curr.collected = roundMoney(curr.collected + b.collected);
+    curr.unpaid = roundMoney(curr.unpaid + b.unpaidAmount);
+    districtMap.set(key, curr);
+  }
+  const districts: DistrictSummaryRow[] = Array.from(districtMap.entries())
+    .map(([district, val]) => ({
+      district,
+      ...val,
+      collectionPercent:
+        val.amount > 0 ? roundMoney(Math.min(100, (val.collected / val.amount) * 100)) : 0,
+    }))
+    .sort((a, b) => b.amount - a.amount);
+
+  // Drivers summary
+  const driverMap = new Map<string, { deliveries: number; pickups: number }>();
+  for (const b of bookings) {
+    const delDriver = b.deliveryDriver?.trim();
+    if (delDriver) {
+      const curr = driverMap.get(delDriver) || { deliveries: 0, pickups: 0 };
+      curr.deliveries += 1;
+      driverMap.set(delDriver, curr);
+    }
+    const pickDriver = b.pickupDriver?.trim();
+    if (pickDriver) {
+      const curr = driverMap.get(pickDriver) || { deliveries: 0, pickups: 0 };
+      curr.pickups += 1;
+      driverMap.set(pickDriver, curr);
+    }
+  }
+  const drivers: DriverSummaryRow[] = Array.from(driverMap.entries())
+    .map(([name, val]) => ({ name, ...val, total: val.deliveries + val.pickups }))
+    .sort((a, b) => b.total - a.total);
+
+  const driverTotals = drivers.reduce(
+    (acc, d) => ({
+      deliveries: acc.deliveries + d.deliveries,
+      pickups: acc.pickups + d.pickups,
+      total: acc.total + d.total,
+    }),
+    { deliveries: 0, pickups: 0, total: 0 }
+  );
+
+  // Unpaid bookings sorted highest unpaid first
+  const unpaidBookings = bookings
+    .filter((b) => b.unpaidAmount > 0)
+    .sort((a, b) => b.unpaidAmount - a.unpaidAmount);
+
+  return {
+    totalBookings,
+    totalAmount,
+    totalCollected,
+    totalUnpaid,
+    collectionPercent,
+    activeOut,
+    returned,
+    scheduled,
+    overdue,
+    paymentMethods,
+    districts,
+    drivers,
+    driverTotals,
+    unpaidBookings,
+  };
 }

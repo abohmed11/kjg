@@ -1,22 +1,16 @@
 import { useMemo, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { ArrowDownToLine, Printer } from 'lucide-react';
 import type { ComputedBooking } from '../types';
 import {
+  addDaysISO,
   exportBookingsToExcelCSV,
+  exportRowsToExcelCSV,
   formatCurrency,
   formatDisplayDate,
   PAYMENT_METHOD_LABELS,
   STATUS_LABELS,
+  summarizeDailyReport,
+  summarizeFullReport,
   todayISO,
 } from '../utils/calculations';
 
@@ -24,91 +18,138 @@ interface ReportsViewProps {
   mode: 'daily-report' | 'report';
   bookings: ComputedBooking[];
   onPrintDaily: (date: string) => void;
+  onPrintFull: () => void;
 }
 
-export function ReportsView({ mode, bookings, onPrintDaily }: ReportsViewProps) {
+export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: ReportsViewProps) {
   const [reportDate, setReportDate] = useState(todayISO());
 
-  const dailyList = useMemo(() => {
-    return bookings.filter(
-      (b) =>
-        b.deliveryDate === reportDate ||
-        b.pickupDate === reportDate ||
-        b.transferDate === reportDate
-    );
-  }, [bookings, reportDate]);
+  const daily = useMemo(
+    () => summarizeDailyReport(bookings, reportDate),
+    [bookings, reportDate]
+  );
 
-  const dailySummary = useMemo(() => {
-    const delivered = bookings.filter((b) => b.deliveryDate === reportDate).length;
-    const pickedUp = bookings.filter((b) => b.pickupDate === reportDate).length;
-    const cash = bookings
-      .filter((b) => b.transferDate === reportDate && b.paymentMethod === 'cash')
-      .reduce((s, b) => s + b.collected, 0);
-    const transfer = bookings
-      .filter((b) => b.transferDate === reportDate && b.paymentMethod === 'transfer')
-      .reduce((s, b) => s + b.collected, 0);
-    return { delivered, pickedUp, cash, transfer, totalCollected: cash + transfer };
-  }, [bookings, reportDate]);
+  const full = useMemo(() => summarizeFullReport(bookings), [bookings]);
 
-  const overallStats = useMemo(() => {
-    const totalAmount = bookings.reduce((s, b) => s + b.amount, 0);
-    const totalCollected = bookings.reduce((s, b) => s + b.collected, 0);
-    const totalUnpaid = bookings.reduce((s, b) => s + b.unpaidAmount, 0);
-    const activeOut = bookings.filter((b) => b.status === 'out').length;
-    const returned = bookings.filter((b) => b.status === 'returned').length;
-    const overdue = bookings.filter((b) => b.needsPickupAlert).length;
-    return { totalAmount, totalCollected, totalUnpaid, activeOut, returned, overdue };
-  }, [bookings]);
+  const handleExportDailyExcel = () => {
+    const headers = [
+      'نوع الحركة',
+      'رقم الحاوية',
+      'العميل',
+      'الجوال',
+      'الحي',
+      'الحالة',
+      'السائق',
+      'المبلغ (ر.س)',
+      'المحصل (ر.س)',
+      'المتبقي (ر.س)',
+      'طريقة الدفع',
+      'ملاحظة',
+    ];
+    const rows = daily.rows.map((r) => [
+      r.movementLabels.join(' + '),
+      r.booking.containerNumber,
+      r.booking.customerName || '',
+      r.booking.customerPhone || '',
+      r.booking.district || '',
+      STATUS_LABELS[r.booking.status] || r.booking.status,
+      r.driverLabel,
+      r.booking.amount,
+      r.booking.collected,
+      r.booking.unpaidAmount,
+      PAYMENT_METHOD_LABELS[r.booking.paymentMethod] || r.booking.paymentMethod,
+      r.booking.paymentNote || '',
+    ]);
+    rows.push([
+      'الإجمالي',
+      `${daily.rows.length} حركة`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      daily.totalAmountForMovements,
+      daily.totalCollected,
+      daily.totalUnpaidForMovements,
+      '',
+      `كاش: ${daily.cashCollected} | تحويل: ${daily.transferCollected} | عقد: ${daily.contractCollected}`,
+    ]);
+    exportRowsToExcelCSV(headers, rows, `تقرير_يومي_${reportDate}`);
+  };
 
-  const districtChartData = useMemo(() => {
-    const map = new Map<string, { district: string; المبلغ: number; التحصيل: number; عدد: number }>();
-    bookings.forEach((b) => {
-      const key = b.district?.trim() || 'غير محدد';
-      const entry = map.get(key) || { district: key, المبلغ: 0, التحصيل: 0, عدد: 0 };
-      entry.المبلغ += b.amount;
-      entry.التحصيل += b.collected;
-      entry.عدد += 1;
-      map.set(key, entry);
-    });
-    return Array.from(map.values()).sort((a, b) => b.المبلغ - a.المبلغ).slice(0, 8);
-  }, [bookings]);
-
-  const driverStats = useMemo(() => {
-    const map = new Map<string, { name: string; deliveries: number; pickups: number }>();
-    bookings.forEach((b) => {
-      if (b.deliveryDriver) {
-        const d = map.get(b.deliveryDriver) || { name: b.deliveryDriver, deliveries: 0, pickups: 0 };
-        d.deliveries += 1;
-        map.set(b.deliveryDriver, d);
-      }
-      if (b.pickupDriver) {
-        const d = map.get(b.pickupDriver) || { name: b.pickupDriver, deliveries: 0, pickups: 0 };
-        d.pickups += 1;
-        map.set(b.pickupDriver, d);
-      }
-    });
-    return Array.from(map.values());
-  }, [bookings]);
+  const handleExportSummaryExcel = () => {
+    const headers = [
+      'الحي / المنطقة',
+      'عدد الحجوزات',
+      'إجمالي المبالغ (ر.س)',
+      'المحصل (ر.س)',
+      'المتبقي (ر.س)',
+      'نسبة التحصيل %',
+    ];
+    const rows = full.districts.map((d) => [
+      d.district,
+      d.count,
+      d.amount,
+      d.collected,
+      d.unpaid,
+      `${d.collectionPercent}%`,
+    ]);
+    rows.push([
+      'الإجمالي العام',
+      full.totalBookings,
+      full.totalAmount,
+      full.totalCollected,
+      full.totalUnpaid,
+      `${full.collectionPercent}%`,
+    ]);
+    exportRowsToExcelCSV(headers, rows, `ملخص_الأحياء_${todayISO()}`);
+  };
 
   if (mode === 'daily-report') {
+    const today = todayISO();
+    const yesterday = addDaysISO(today, -1);
+    const tomorrow = addDaysISO(today, 1);
+
     return (
       <div className="space-y-5">
+        {/* Date & Actions Bar */}
         <div className="bg-white border border-slate-200 rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <label className="text-xs font-bold text-slate-700">تاريخ التقرير اليومي:</label>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="text-xs font-bold text-slate-800">اختر اليوم:</label>
             <input
               type="date"
               value={reportDate}
               onChange={(e) => setReportDate(e.target.value)}
-              className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+              className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
             />
+            <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-md">
+              {[
+                { label: 'أمس', iso: yesterday },
+                { label: 'اليوم', iso: today },
+                { label: 'بكرا', iso: tomorrow },
+              ].map((btn) => (
+                <button
+                  key={btn.label}
+                  type="button"
+                  onClick={() => setReportDate(btn.iso)}
+                  className={`px-3 py-1 text-xs font-semibold rounded cursor-pointer transition-colors ${
+                    reportDate === btn.iso
+                      ? 'bg-[#0F2744] text-white'
+                      : 'text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
           </div>
+
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => exportBookingsToExcelCSV(dailyList, `تقرير_يومي_${reportDate}`)}
-              disabled={dailyList.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              onClick={handleExportDailyExcel}
+              disabled={daily.rows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
             >
               <ArrowDownToLine className="w-3.5 h-3.5" />
               تصدير Excel
@@ -124,66 +165,151 @@ export function ReportsView({ mode, bookings, onPrintDaily }: ReportsViewProps) 
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-5 bg-white border border-slate-200 rounded-md divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200">
+        {/* Daily Totals Strip */}
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 bg-white border border-slate-200 rounded-md divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200">
           <div className="p-4">
-            <div className="text-xs text-slate-500">توصيلات اليوم</div>
-            <div className="text-2xl font-mono font-semibold text-slate-900 mt-1">{dailySummary.delivered}</div>
+            <div className="text-[11px] text-slate-500">توصيلات اليوم</div>
+            <div className="text-xl font-mono font-bold text-slate-900 mt-1">{daily.deliveredCount}</div>
           </div>
           <div className="p-4">
-            <div className="text-xs text-slate-500">تفريغات اليوم</div>
-            <div className="text-2xl font-mono font-semibold text-red-700 mt-1">{dailySummary.pickedUp}</div>
+            <div className="text-[11px] text-slate-500">تفريغات اليوم</div>
+            <div className="text-xl font-mono font-bold text-red-700 mt-1">{daily.pickedUpCount}</div>
           </div>
           <div className="p-4">
-            <div className="text-xs text-slate-500">تحصيل كاش</div>
-            <div className="text-lg font-mono font-semibold text-emerald-700 mt-1">{formatCurrency(dailySummary.cash)}</div>
+            <div className="text-[11px] text-slate-500">تحصيل كاش</div>
+            <div className="text-base font-mono font-semibold text-emerald-700 mt-1">
+              {formatCurrency(daily.cashCollected)}
+            </div>
           </div>
           <div className="p-4">
-            <div className="text-xs text-slate-500">تحصيل تحويل</div>
-            <div className="text-lg font-mono font-semibold text-sky-800 mt-1">{formatCurrency(dailySummary.transfer)}</div>
+            <div className="text-[11px] text-slate-500">تحصيل تحويل</div>
+            <div className="text-base font-mono font-semibold text-sky-800 mt-1">
+              {formatCurrency(daily.transferCollected)}
+            </div>
           </div>
-          <div className="p-4 bg-slate-50/70">
-            <div className="text-xs text-slate-600 font-semibold">إجمالي المحصل</div>
-            <div className="text-lg font-mono font-bold text-[#0F2744] mt-1">{formatCurrency(dailySummary.totalCollected)}</div>
+          <div className="p-4">
+            <div className="text-[11px] text-slate-500">تحصيل عقود / أخرى</div>
+            <div className="text-base font-mono font-semibold text-slate-800 mt-1">
+              {formatCurrency(daily.contractCollected + daily.otherCollected)}
+            </div>
+          </div>
+          <div className="p-4 bg-emerald-50/50">
+            <div className="text-[11px] text-emerald-900 font-semibold">إجمالي المحصل</div>
+            <div className="text-base font-mono font-bold text-emerald-800 mt-1">
+              {formatCurrency(daily.totalCollected)}
+            </div>
+          </div>
+          <div className="p-4 bg-red-50/40">
+            <div className="text-[11px] text-red-900 font-semibold">المتبقي من الحركات</div>
+            <div className="text-base font-mono font-bold text-red-700 mt-1">
+              {formatCurrency(daily.totalUnpaidForMovements)}
+            </div>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 text-xs font-bold text-slate-800">
-            حركات يوم {formatDisplayDate(reportDate)} ({dailyList.length})
+        {daily.usedFallbackCount > 0 && (
+          <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-3.5 py-2">
+            ملاحظة: يوجد {daily.usedFallbackCount} عملية تحصيل بدون تاريخ دفع محدد، وتم احتسابها تلقائياً على تاريخ التوصيل لضمان عدم ضياع أي مبلغ من التقرير.
           </div>
-          {dailyList.length === 0 ? (
+        )}
+
+        {/* Daily Movements Table */}
+        <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50/60">
+            <h3 className="text-xs font-bold text-slate-900">
+              تفاصيل حركات يوم {formatDisplayDate(reportDate)} ({daily.rows.length} حركة)
+            </h3>
+            <span className="text-[11px] text-slate-500">
+              عمليات التحصيل في هذا اليوم: {daily.collectionCount}
+            </span>
+          </div>
+
+          {daily.rows.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500">
-              لا توجد حركات توصيل أو تفريغ أو تحصيل مسجلة في هذا اليوم.
+              لا توجد حركات توصيل أو تفريغ أو تحصيل مسجلة في يوم {formatDisplayDate(reportDate)}.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs border-collapse whitespace-nowrap">
                 <thead>
                   <tr className="bg-[#0F2744] text-white">
-                    <th className="px-3 py-2 text-center border-l border-white/15">رقم الحاوية</th>
-                    <th className="px-3 py-2 text-right border-l border-white/15">العميل</th>
-                    <th className="px-3 py-2 text-right border-l border-white/15">الحي</th>
-                    <th className="px-3 py-2 text-center border-l border-white/15">الحالة</th>
-                    <th className="px-3 py-2 text-center border-l border-white/15">السائق</th>
-                    <th className="px-3 py-2 text-center border-l border-white/15">المبلغ</th>
-                    <th className="px-3 py-2 text-center border-l border-white/15">التحصيل</th>
-                    <th className="px-3 py-2 text-center">الدفع</th>
+                    <th className="px-3 py-2.5 text-center border-l border-white/15">نوع الحركة</th>
+                    <th className="px-3 py-2.5 text-center border-l border-white/15">رقم الحاوية</th>
+                    <th className="px-3 py-2.5 text-right border-l border-white/15">العميل</th>
+                    <th className="px-3 py-2.5 text-right border-l border-white/15">الحي</th>
+                    <th className="px-3 py-2.5 text-center border-l border-white/15">الحالة</th>
+                    <th className="px-3 py-2.5 text-right border-l border-white/15">السائق</th>
+                    <th className="px-3 py-2.5 text-center border-l border-white/15">المبلغ</th>
+                    <th className="px-3 py-2.5 text-center border-l border-white/15">المحصل</th>
+                    <th className="px-3 py-2.5 text-center border-l border-white/15">المتبقي</th>
+                    <th className="px-3 py-2.5 text-center">طريقة الدفع</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {dailyList.map((b) => (
-                    <tr key={b.id}>
-                      <td className="px-3 py-2 text-center font-mono font-semibold border-l border-slate-200">{b.containerNumber}</td>
-                      <td className="px-3 py-2 text-right border-l border-slate-200">{b.customerName || '—'}</td>
-                      <td className="px-3 py-2 text-right border-l border-slate-200">{b.district || '—'}</td>
-                      <td className="px-3 py-2 text-center border-l border-slate-200">{STATUS_LABELS[b.status]}</td>
-                      <td className="px-3 py-2 text-center border-l border-slate-200">{b.deliveryDriver || '—'}</td>
-                      <td className="px-3 py-2 text-center font-mono border-l border-slate-200">{b.amount}</td>
-                      <td className="px-3 py-2 text-center font-mono text-emerald-700 font-semibold border-l border-slate-200">{b.collected}</td>
-                      <td className="px-3 py-2 text-center">{b.paymentNote || PAYMENT_METHOD_LABELS[b.paymentMethod]}</td>
-                    </tr>
-                  ))}
+                  {daily.rows.map((r, idx) => {
+                    const b = r.booking;
+                    return (
+                      <tr key={b.id} className={idx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'}>
+                        <td className="px-3 py-2.5 text-center font-semibold text-[#0F2744] border-l border-slate-200">
+                          {r.movementLabels.join(' + ')}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono font-bold text-slate-900 border-l border-slate-200">
+                          {b.containerNumber}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-900 border-l border-slate-200">
+                          {b.customerName || '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-700 border-l border-slate-200">
+                          {b.district || '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-center border-l border-slate-200">
+                          {STATUS_LABELS[b.status] || b.status}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-700 border-l border-slate-200">
+                          {r.driverLabel}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                          {formatCurrency(b.amount)}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono font-semibold text-emerald-700 border-l border-slate-200">
+                          {r.isCollection ? formatCurrency(b.collected) : '—'}
+                          {r.collectedUsedFallbackDate && (
+                            <span className="text-[10px] text-slate-400 mr-1">*</span>
+                          )}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-center font-mono font-semibold border-l border-slate-200 ${
+                            b.unpaidAmount > 0 ? 'text-red-700' : 'text-slate-400'
+                          }`}
+                        >
+                          {b.unpaidAmount > 0 ? formatCurrency(b.unpaidAmount) : '0 ر.س'}
+                        </td>
+                        <td className="px-3 py-2.5 text-center text-slate-700">
+                          {PAYMENT_METHOD_LABELS[b.paymentMethod] || b.paymentMethod}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100 border-t-2 border-[#0F2744] font-bold text-slate-900">
+                    <td colSpan={6} className="px-3 py-2.5 text-right border-l border-slate-200">
+                      إجمالي اليوم ({daily.rows.length} حركة — توصيل: {daily.deliveredCount} | تفريغ: {daily.pickedUpCount} | تحصيل: {daily.collectionCount})
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                      {formatCurrency(daily.totalAmountForMovements)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono text-emerald-800 border-l border-slate-200">
+                      {formatCurrency(daily.totalCollected)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono text-red-700 border-l border-slate-200">
+                      {formatCurrency(daily.totalUnpaidForMovements)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center text-[11px] font-normal text-slate-600">
+                      كاش {formatCurrency(daily.cashCollected)} · تحويل {formatCurrency(daily.transferCollected)}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}
@@ -192,105 +318,364 @@ export function ReportsView({ mode, bookings, onPrintDaily }: ReportsViewProps) 
     );
   }
 
+  // Comprehensive Report (mode === 'report') — Pure, Clear Tabular Arabic Reports (No Charts / No Arrows)
   return (
     <div className="space-y-5">
-      {/* Executive Totals */}
-      <div className="grid grid-cols-2 md:grid-cols-6 bg-white border border-slate-200 rounded-md divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200">
-        <div className="p-4">
-          <div className="text-xs text-slate-500">إجمالي المبالغ</div>
-          <div className="text-lg font-mono font-bold text-slate-900 mt-1">{formatCurrency(overallStats.totalAmount)}</div>
+      {/* Actions Bar */}
+      <div className="bg-white border border-slate-200 rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-bold text-[#0F2744]">التقرير المالي والتشغيلي الشامل</h2>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            أرقام وجداول واضحة ومباشرة تشمل جميع الحجوزات المسجلة ({full.totalBookings} حجز).
+          </p>
         </div>
-        <div className="p-4">
-          <div className="text-xs text-slate-500">إجمالي التحصيل</div>
-          <div className="text-lg font-mono font-bold text-emerald-700 mt-1">{formatCurrency(overallStats.totalCollected)}</div>
-        </div>
-        <div className="p-4">
-          <div className="text-xs text-slate-500">لم يسدد</div>
-          <div className="text-lg font-mono font-bold text-red-700 mt-1">{formatCurrency(overallStats.totalUnpaid)}</div>
-        </div>
-        <div className="p-4">
-          <div className="text-xs text-slate-500">حاويات بالخارج</div>
-          <div className="text-xl font-mono font-bold text-slate-900 mt-1">{overallStats.activeOut}</div>
-        </div>
-        <div className="p-4">
-          <div className="text-xs text-slate-500">تم تفريغها</div>
-          <div className="text-xl font-mono font-bold text-emerald-700 mt-1">{overallStats.returned}</div>
-        </div>
-        <div className="p-4">
-          <div className="text-xs text-slate-500">يجب تفريغ</div>
-          <div className="text-xl font-mono font-bold text-red-700 mt-1">{overallStats.overdue}</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportSummaryExcel}
+            disabled={full.districts.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <ArrowDownToLine className="w-3.5 h-3.5" />
+            تصدير ملخص الأحياء
+          </button>
+          <button
+            type="button"
+            onClick={() => exportBookingsToExcelCSV(bookings, 'التقرير_الشامل_كل_الحجوزات')}
+            disabled={bookings.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <ArrowDownToLine className="w-3.5 h-3.5" />
+            تصدير كل الحجوزات
+          </button>
+          <button
+            type="button"
+            onClick={onPrintFull}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F2744] rounded-md hover:bg-[#17385F] cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            طباعة التقرير الشامل
+          </button>
         </div>
       </div>
 
-      {/* Charts + Driver Summary */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-md p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-bold text-slate-900">الإيرادات والتحصيل حسب الحي</h3>
-            <button
-              type="button"
-              onClick={() => exportBookingsToExcelCSV(bookings, 'التقرير_الشامل')}
-              disabled={bookings.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-slate-700 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-            >
-              <ArrowDownToLine className="w-3.5 h-3.5" />
-              تصدير الكل
-            </button>
-          </div>
-          {districtChartData.length === 0 ? (
-            <div className="h-64 flex items-center justify-center text-xs text-slate-400">
-              لا توجد بيانات كافية لعرض الرسم البياني.
-            </div>
-          ) : (
-            <div className="h-72 w-full" dir="ltr">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={districtChartData} margin={{ top: 10, right: 16, left: 0, bottom: 10 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="district" tick={{ fontSize: 12, fill: '#334155' }} />
-                  <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="المبلغ" fill="#0F2744" radius={[3, 3, 0, 0]} />
-                  <Bar dataKey="التحصيل" fill="#15803D" radius={[3, 3, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
+      {/* 1. Executive Summary Numbers */}
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 bg-white border border-slate-200 rounded-md divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200">
+        <div className="p-3.5">
+          <div className="text-[11px] text-slate-500">إجمالي الحجوزات</div>
+          <div className="text-xl font-mono font-bold text-slate-900 mt-1">{full.totalBookings}</div>
         </div>
+        <div className="p-3.5">
+          <div className="text-[11px] text-slate-500">إجمالي المبالغ</div>
+          <div className="text-sm font-mono font-bold text-slate-900 mt-1.5">
+            {formatCurrency(full.totalAmount)}
+          </div>
+        </div>
+        <div className="p-3.5 bg-emerald-50/40">
+          <div className="text-[11px] text-emerald-900">إجمالي المحصل</div>
+          <div className="text-sm font-mono font-bold text-emerald-700 mt-1.5">
+            {formatCurrency(full.totalCollected)}
+          </div>
+        </div>
+        <div className="p-3.5">
+          <div className="text-[11px] text-slate-500">نسبة التحصيل</div>
+          <div className="text-lg font-mono font-bold text-[#0F2744] mt-1">
+            {full.collectionPercent}%
+          </div>
+        </div>
+        <div className="p-3.5 bg-red-50/40">
+          <div className="text-[11px] text-red-900">المتبقي غير مسدد</div>
+          <div className="text-sm font-mono font-bold text-red-700 mt-1.5">
+            {formatCurrency(full.totalUnpaid)}
+          </div>
+        </div>
+        <div className="p-3.5">
+          <div className="text-[11px] text-slate-500">بالخارج حالياً</div>
+          <div className="text-xl font-mono font-bold text-slate-900 mt-1">{full.activeOut}</div>
+        </div>
+        <div className="p-3.5">
+          <div className="text-[11px] text-slate-500">تم تفريغها</div>
+          <div className="text-xl font-mono font-bold text-emerald-700 mt-1">{full.returned}</div>
+        </div>
+        <div className="p-3.5">
+          <div className="text-[11px] text-slate-500">متأخر عن السحب</div>
+          <div className="text-xl font-mono font-bold text-red-700 mt-1">{full.overdue}</div>
+        </div>
+      </div>
 
+      {/* 2. Payment Methods Table + Drivers Table */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Payment Methods */}
         <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70">
-            <h3 className="text-sm font-bold text-slate-900">إنتاجية السائقين</h3>
+            <h3 className="text-xs font-bold text-[#0F2744]">أولاً: الحساب حسب طريقة الدفع</h3>
           </div>
-          {driverStats.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400">
-              لا توجد حركات مسجلة للسائقين بعد.
-            </div>
-          ) : (
-            <table className="w-full text-xs border-collapse">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse whitespace-nowrap">
               <thead>
-                <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
-                  <th className="px-3 py-2 text-right font-semibold">السائق</th>
-                  <th className="px-3 py-2 text-center font-semibold">توصيل</th>
-                  <th className="px-3 py-2 text-center font-semibold">تفريغ</th>
-                  <th className="px-3 py-2 text-center font-semibold">الإجمالي</th>
+                <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                  <th className="px-3 py-2 text-right font-bold border-l border-slate-200">طريقة الدفع</th>
+                  <th className="px-3 py-2 text-center font-bold border-l border-slate-200">العدد</th>
+                  <th className="px-3 py-2 text-center font-bold border-l border-slate-200">المطلوب</th>
+                  <th className="px-3 py-2 text-center font-bold border-l border-slate-200">المحصل</th>
+                  <th className="px-3 py-2 text-center font-bold">المتبقي</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {driverStats.map((d) => (
-                  <tr key={d.name}>
-                    <td className="px-3 py-2.5 text-right font-semibold text-slate-900">{d.name}</td>
-                    <td className="px-3 py-2.5 text-center font-mono text-sky-800">{d.deliveries}</td>
-                    <td className="px-3 py-2.5 text-center font-mono text-red-700">{d.pickups}</td>
-                    <td className="px-3 py-2.5 text-center font-mono font-bold text-slate-900">
-                      {d.deliveries + d.pickups}
+                {full.paymentMethods.map((pm) => (
+                  <tr key={pm.method}>
+                    <td className="px-3 py-2.5 text-right font-semibold text-slate-900 border-l border-slate-200">
+                      {pm.label}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                      {pm.count}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                      {formatCurrency(pm.amount)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono font-semibold text-emerald-700 border-l border-slate-200">
+                      {formatCurrency(pm.collected)}
+                    </td>
+                    <td
+                      className={`px-3 py-2.5 text-center font-mono font-semibold ${
+                        pm.unpaid > 0 ? 'text-red-700' : 'text-slate-400'
+                      }`}
+                    >
+                      {formatCurrency(pm.unpaid)}
                     </td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 border-t-2 border-[#0F2744] font-bold text-slate-900">
+                  <td className="px-3 py-2.5 text-right border-l border-slate-200">الإجمالي</td>
+                  <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                    {full.totalBookings}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                    {formatCurrency(full.totalAmount)}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-emerald-800 border-l border-slate-200">
+                    {formatCurrency(full.totalCollected)}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-red-700">
+                    {formatCurrency(full.totalUnpaid)}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
+          </div>
+        </div>
+
+        {/* Drivers Summary */}
+        <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70">
+            <h3 className="text-xs font-bold text-[#0F2744]">ثانياً: عدد مشاوير السائقين</h3>
+          </div>
+          {full.drivers.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400">
+              لا توجد حركات مسجلة للسائقين بعد.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse whitespace-nowrap">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                    <th className="px-3 py-2 text-right font-bold border-l border-slate-200">اسم السائق</th>
+                    <th className="px-3 py-2 text-center font-bold border-l border-slate-200">توصيل</th>
+                    <th className="px-3 py-2 text-center font-bold border-l border-slate-200">تفريغ</th>
+                    <th className="px-3 py-2 text-center font-bold">إجمالي الحركات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {full.drivers.map((d) => (
+                    <tr key={d.name}>
+                      <td className="px-3 py-2.5 text-right font-semibold text-slate-900 border-l border-slate-200">
+                        {d.name}
+                      </td>
+                      <td className="px-3 py-2.5 text-center font-mono text-sky-800 border-l border-slate-200">
+                        {d.deliveries}
+                      </td>
+                      <td className="px-3 py-2.5 text-center font-mono text-red-700 border-l border-slate-200">
+                        {d.pickups}
+                      </td>
+                      <td className="px-3 py-2.5 text-center font-mono font-bold text-slate-900">
+                        {d.total}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100 border-t-2 border-[#0F2744] font-bold text-slate-900">
+                    <td className="px-3 py-2.5 text-right border-l border-slate-200">الإجمالي</td>
+                    <td className="px-3 py-2.5 text-center font-mono text-sky-800 border-l border-slate-200">
+                      {full.driverTotals.deliveries}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono text-red-700 border-l border-slate-200">
+                      {full.driverTotals.pickups}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono">
+                      {full.driverTotals.total}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           )}
         </div>
+      </div>
+
+      {/* 3. Districts Table (Replaces BarChart!) */}
+      <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70">
+          <h3 className="text-xs font-bold text-[#0F2744]">
+            ثالثاً: الإيرادات والتحصيل حسب الحي / المنطقة ({full.districts.length} منطقة)
+          </h3>
+        </div>
+        {full.districts.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-400">
+            لا توجد بيانات مسجلة لعرض تقرير الأحياء.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse whitespace-nowrap">
+              <thead>
+                <tr className="bg-[#0F2744] text-white">
+                  <th className="px-3 py-2.5 text-right border-l border-white/15">الحي / المنطقة</th>
+                  <th className="px-3 py-2.5 text-center border-l border-white/15">عدد الحجوزات</th>
+                  <th className="px-3 py-2.5 text-center border-l border-white/15">إجمالي المبالغ</th>
+                  <th className="px-3 py-2.5 text-center border-l border-white/15">المحصل</th>
+                  <th className="px-3 py-2.5 text-center border-l border-white/15">المتبقي</th>
+                  <th className="px-3 py-2.5 text-center">نسبة التحصيل</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {full.districts.map((d, idx) => (
+                  <tr key={d.district} className={idx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'}>
+                    <td className="px-3 py-2.5 text-right font-semibold text-slate-900 border-l border-slate-200">
+                      {d.district}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                      {d.count}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                      {formatCurrency(d.amount)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono font-semibold text-emerald-700 border-l border-slate-200">
+                      {formatCurrency(d.collected)}
+                    </td>
+                    <td
+                      className={`px-3 py-2.5 text-center font-mono font-semibold border-l border-slate-200 ${
+                        d.unpaid > 0 ? 'text-red-700' : 'text-slate-400'
+                      }`}
+                    >
+                      {formatCurrency(d.unpaid)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono font-bold text-[#0F2744]">
+                      {d.collectionPercent}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 border-t-2 border-[#0F2744] font-bold text-slate-900">
+                  <td className="px-3 py-2.5 text-right border-l border-slate-200">الإجمالي العام</td>
+                  <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                    {full.totalBookings}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                    {formatCurrency(full.totalAmount)}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-emerald-800 border-l border-slate-200">
+                    {formatCurrency(full.totalCollected)}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-red-700 border-l border-slate-200">
+                    {formatCurrency(full.totalUnpaid)}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-[#0F2744]">
+                    {full.collectionPercent}%
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* 4. Outstanding Unpaid Bookings */}
+      <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 bg-red-50/40 flex items-center justify-between">
+          <h3 className="text-xs font-bold text-red-900">
+            رابعاً: المبالغ المتبقية على العملاء ({full.unpaidBookings.length} عميل)
+          </h3>
+          <span className="text-xs font-mono font-bold text-red-800">
+            الإجمالي: {formatCurrency(full.totalUnpaid)}
+          </span>
+        </div>
+        {full.unpaidBookings.length === 0 ? (
+          <div className="py-8 text-center text-xs font-semibold text-emerald-700">
+            ممتاز! جميع الحجوزات مسددة بالكامل ولا توجد مبالغ متبقية.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse whitespace-nowrap">
+              <thead>
+                <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                  <th className="px-3 py-2 text-center font-bold border-l border-slate-200">رقم الحاوية</th>
+                  <th className="px-3 py-2 text-right font-bold border-l border-slate-200">العميل</th>
+                  <th className="px-3 py-2 text-center font-bold border-l border-slate-200">الجوال</th>
+                  <th className="px-3 py-2 text-right font-bold border-l border-slate-200">الحي</th>
+                  <th className="px-3 py-2 text-center font-bold border-l border-slate-200">المطلوب</th>
+                  <th className="px-3 py-2 text-center font-bold border-l border-slate-200">المدفوع</th>
+                  <th className="px-3 py-2 text-center font-bold">المتبقي</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {full.unpaidBookings.map((b) => (
+                  <tr key={b.id}>
+                    <td className="px-3 py-2.5 text-center font-mono font-bold text-slate-900 border-l border-slate-200">
+                      {b.containerNumber}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-900 border-l border-slate-200">
+                      {b.customerName || '—'}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono num-ltr text-slate-700 border-l border-slate-200">
+                      {b.customerPhone || '—'}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-700 border-l border-slate-200">
+                      {b.district || '—'}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                      {formatCurrency(b.amount)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono text-emerald-700 border-l border-slate-200">
+                      {formatCurrency(b.collected)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-mono font-bold text-red-700">
+                      {formatCurrency(b.unpaidAmount)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 border-t-2 border-red-800 font-bold text-slate-900">
+                  <td colSpan={4} className="px-3 py-2.5 text-right border-l border-slate-200">
+                    إجمالي المستحقات ({full.unpaidBookings.length})
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
+                    {formatCurrency(full.unpaidBookings.reduce((s, b) => s + b.amount, 0))}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-emerald-800 border-l border-slate-200">
+                    {formatCurrency(full.unpaidBookings.reduce((s, b) => s + b.collected, 0))}
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-red-700">
+                    {formatCurrency(full.totalUnpaid)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -17,9 +17,6 @@ export type ActiveTab =
   | 'quotes'
   | 'daily-report'
   | 'report'
-  | 'fawry-booking'
-  | 'fawry-settings'
-  | 'super-admin'
   | 'fleet';
 
 export interface Booking {
@@ -153,4 +150,5 @@ export type PrintDocument =
   | { type: 'contract'; contract: Contract }
   | { type: 'quote'; quote: Quote }
   | { type: 'daily-report'; date: string }
+  | { type: 'full-report' }
   | null;

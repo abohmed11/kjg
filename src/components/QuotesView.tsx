@@ -5,6 +5,13 @@ import {
   addDaysISO,
   formatCurrency,
   formatDisplayDate,
+  formatNumberInput,
+  parseSafeNumber,
+  roundMoney,
+  sanitizeDecimalInput,
+  sanitizeIntInput,
+  sanitizePhoneInput,
+  toEnglishDigits,
   QUOTE_STATUS_LABELS,
   todayISO,
 } from '../utils/calculations';
@@ -35,9 +42,9 @@ export function QuotesView({
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('الدمام');
   const [containerSize, setContainerSize] = useState('20 ياردة');
-  const [quantity, setQuantity] = useState(1);
-  const [unitPrice, setUnitPrice] = useState(480);
-  const [discountAmount, setDiscountAmount] = useState(0);
+  const [quantityInput, setQuantityInput] = useState('1');
+  const [unitPriceInput, setUnitPriceInput] = useState('480');
+  const [discountAmountInput, setDiscountAmountInput] = useState('0');
   const [includeVat, setIncludeVat] = useState(true);
   const [validUntil, setValidUntil] = useState(addDaysISO(todayISO(), 14));
   const [status, setStatus] = useState<QuoteStatus>('draft');
@@ -51,9 +58,9 @@ export function QuotesView({
     setPhone('');
     setCity('الدمام');
     setContainerSize('20 ياردة');
-    setQuantity(1);
-    setUnitPrice(480);
-    setDiscountAmount(0);
+    setQuantityInput('1');
+    setUnitPriceInput('480');
+    setDiscountAmountInput('0');
     setIncludeVat(true);
     setValidUntil(addDaysISO(todayISO(), 14));
     setStatus('draft');
@@ -68,9 +75,9 @@ export function QuotesView({
     setPhone(q.phone || '');
     setCity(q.city || 'الدمام');
     setContainerSize(q.containerSize || '20 ياردة');
-    setQuantity(q.quantity);
-    setUnitPrice(q.unitPrice);
-    setDiscountAmount(q.discountAmount);
+    setQuantityInput(formatNumberInput(q.quantity || 1));
+    setUnitPriceInput(formatNumberInput(q.unitPrice));
+    setDiscountAmountInput(formatNumberInput(q.discountAmount));
     setIncludeVat(q.includeVat);
     setValidUntil(q.validUntil);
     setStatus(q.status);
@@ -78,24 +85,35 @@ export function QuotesView({
     setModalOpen(true);
   };
 
+  const quantityNum = Math.max(1, Math.floor(parseSafeNumber(quantityInput, 1)));
+  const unitPriceNum = parseSafeNumber(unitPriceInput, 0);
+  const previewSub = roundMoney(quantityNum * unitPriceNum);
+  const rawDiscountNum = parseSafeNumber(discountAmountInput, 0);
+  const discountExceeds = rawDiscountNum > previewSub && previewSub > 0;
+  const clampedDiscount = Math.min(previewSub, rawDiscountNum);
+  const previewAfter = roundMoney(Math.max(0, previewSub - clampedDiscount));
+  const previewTotal = includeVat
+    ? roundMoney(previewAfter * (1 + vatRate / 100))
+    : previewAfter;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
       await onSave(
         {
-          quoteNumber,
-          customerName,
-          phone,
-          city,
-          containerSize,
-          quantity: Number(quantity) || 1,
-          unitPrice: Number(unitPrice) || 0,
-          discountAmount: Number(discountAmount) || 0,
+          quoteNumber: toEnglishDigits(quoteNumber).trim(),
+          customerName: customerName.trim(),
+          phone: sanitizePhoneInput(phone),
+          city: city.trim(),
+          containerSize: containerSize.trim(),
+          quantity: quantityNum,
+          unitPrice: unitPriceNum,
+          discountAmount: clampedDiscount,
           includeVat,
           validUntil,
           status,
-          notes,
+          notes: notes.trim(),
         },
         editing?.id
       );
@@ -104,10 +122,6 @@ export function QuotesView({
       setSaving(false);
     }
   };
-
-  const previewSub = quantity * unitPrice;
-  const previewAfter = Math.max(0, previewSub - discountAmount);
-  const previewTotal = includeVat ? previewAfter * (1 + vatRate / 100) : previewAfter;
 
   return (
     <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
@@ -149,8 +163,8 @@ export function QuotesView({
             </thead>
             <tbody className="divide-y divide-slate-200">
               {quotes.map((q, idx) => {
-                const after = Math.max(0, q.quantity * q.unitPrice - q.discountAmount);
-                const total = q.includeVat ? after * (1 + vatRate / 100) : after;
+                const after = roundMoney(Math.max(0, q.quantity * q.unitPrice - q.discountAmount));
+                const total = q.includeVat ? roundMoney(after * (1 + vatRate / 100)) : after;
                 return (
                   <tr key={q.id} className={idx % 2 === 1 ? 'bg-slate-50/60' : 'bg-white'}>
                     <td className="px-3 py-2.5 text-center font-mono font-semibold text-[#0F2744] border-l border-slate-200">
@@ -284,10 +298,11 @@ export function QuotesView({
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">الجوال</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="tel"
                     dir="ltr"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => setPhone(sanitizePhoneInput(e.target.value))}
                     className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
@@ -312,36 +327,46 @@ export function QuotesView({
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">الكمية / العدد</label>
                   <input
-                    type="number"
-                    min={1}
-                    value={quantity}
-                    onChange={(e) => setQuantity(Number(e.target.value))}
-                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    value={quantityInput}
+                    onChange={(e) => setQuantityInput(sanitizeIntInput(e.target.value))}
+                    onFocus={(e) => e.target.select()}
+                    className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">سعر الوحدة (ر.س)</label>
                   <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={unitPrice}
-                    onChange={(e) => setUnitPrice(Number(e.target.value))}
-                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    value={unitPriceInput}
+                    onChange={(e) => setUnitPriceInput(sanitizeDecimalInput(e.target.value))}
+                    onFocus={(e) => e.target.select()}
+                    className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">قيمة الخصم (ر.س)</label>
                   <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={discountAmount}
-                    onChange={(e) => setDiscountAmount(Number(e.target.value))}
-                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    value={discountAmountInput}
+                    onChange={(e) => setDiscountAmountInput(sanitizeDecimalInput(e.target.value))}
+                    onFocus={(e) => e.target.select()}
+                    className="w-full px-3 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-md"
                   />
                 </div>
               </div>
+
+              {discountExceeds && (
+                <div className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
+                  تنبيه: الخصم أكبر من المجموع الفرعي ({formatCurrency(previewSub)}) وسيُحسب كحد أقصى {formatCurrency(previewSub)}.
+                </div>
+              )}
 
               <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded p-3 text-xs">
                 <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">

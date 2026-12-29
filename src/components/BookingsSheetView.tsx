@@ -14,7 +14,9 @@ import {
   exportBookingsToExcelCSV,
   formatDisplayDate,
   PAYMENT_METHOD_LABELS,
+  roundMoney,
   STATUS_LABELS,
+  toEnglishDigits,
 } from '../utils/calculations';
 
 interface BookingsSheetViewProps {
@@ -64,7 +66,11 @@ export function BookingsSheetView({
     let list = [...bookings];
 
     if (selectedDate) {
-      list = list.filter((b) => b.calculatedPickupDate === selectedDate);
+      list = list.filter(
+        (b) =>
+          b.calculatedPickupDate === selectedDate ||
+          (b.status !== 'returned' && b.deliveryDate === selectedDate)
+      );
     }
 
     if (mode === 'pickup') {
@@ -84,7 +90,7 @@ export function BookingsSheetView({
       );
     }
 
-    const q = search.trim().toLowerCase();
+    const q = toEnglishDigits(search).trim().toLowerCase();
     if (q) {
       list = list.filter((b) =>
         [
@@ -108,7 +114,7 @@ export function BookingsSheetView({
   }, [bookings, selectedDate, mode, statusFilter, driverFilter, search]);
 
   const totals = useMemo(() => {
-    return filtered.reduce(
+    const raw = filtered.reduce(
       (acc, b) => {
         acc.amount += Number(b.amount || 0);
         acc.collected += Number(b.collected || 0);
@@ -117,6 +123,11 @@ export function BookingsSheetView({
       },
       { amount: 0, collected: 0, unpaid: 0 }
     );
+    return {
+      amount: roundMoney(raw.amount),
+      collected: roundMoney(raw.collected),
+      unpaid: roundMoney(raw.unpaid),
+    };
   }, [filtered]);
 
   const isDetailed = mode === 'detailed';
@@ -255,7 +266,7 @@ export function BookingsSheetView({
                     <th className="px-3 py-2.5 text-center font-semibold border-l border-white/15">التفريغ حسابياً</th>
                     <th className="px-3 py-2.5 text-center font-semibold border-l border-white/15">تاريخ التفريغ</th>
                     <th className="px-2.5 py-2.5 text-center font-semibold border-l border-white/15">عدد الأيام</th>
-                    <th className="px-2.5 py-2.5 text-center font-semibold border-l border-white/15">أيام التأخير</th>
+                    <th className="px-2.5 py-2.5 text-center font-semibold border-l border-white/15">المتبقي / التأخير</th>
                   </>
                 )}
                 <th className="px-3 py-2.5 text-center font-semibold border-l border-white/15">خارج/راجع</th>
@@ -331,13 +342,23 @@ export function BookingsSheetView({
                         {b.actualDays ?? '—'}
                       </td>
                       <td
-                        className={`px-2.5 py-2 text-center font-mono font-semibold num-ltr border-l border-slate-200 ${
-                          b.status === 'out' && b.delayDays >= 0
+                        className={`px-2.5 py-2 text-center font-semibold border-l border-slate-200 ${
+                          b.status === 'out' && b.delayDays > 0
                             ? 'text-red-700'
+                            : b.status === 'out' && b.delayDays === 0
+                            ? 'text-amber-700'
                             : 'text-slate-600'
                         }`}
                       >
-                        {b.delayDays}
+                        {b.status === 'out'
+                          ? b.delayDays > 0
+                            ? `متأخر ${b.delayDays} يوم`
+                            : b.delayDays === 0
+                            ? 'موعد السحب اليوم'
+                            : `باقي ${Math.abs(b.delayDays)} يوم`
+                          : b.delayDays > 0
+                          ? `متأخر ${b.delayDays} يوم`
+                          : 'في الموعد'}
                       </td>
                     </>
                   )}
@@ -429,7 +450,7 @@ export function BookingsSheetView({
                     {b.needsPickupAlert ? (
                       <span className="font-semibold text-red-700">يجب التفريغ</span>
                     ) : (
-                      <span className="text-slate-400">0</span>
+                      <span className="text-slate-400">طبيعي</span>
                     )}
                   </td>
                   <td className="px-2.5 py-1.5 text-center">
