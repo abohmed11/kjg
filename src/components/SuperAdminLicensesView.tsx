@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   LogOut,
   Plus,
@@ -12,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { SecuritySettingsPanel } from './SecuritySettingsPanel';
+import { parseJsonSafe } from '../utils/http';
 
 type LicenseDuration = '1m' | '3m' | '1y' | 'lifetime';
 type LicenseStatus = 'unused' | 'active' | 'expired' | 'revoked';
@@ -78,10 +81,13 @@ export function SuperAdminLicensesView({
   standalone = false,
 }: SuperAdminLicensesViewProps) {
   const [setupRequired, setSetupRequired] = useState(false);
+  const [usingEnvPassword, setUsingEnvPassword] = useState(false);
   const [usingEnvLicenseSecret, setUsingEnvLicenseSecret] = useState(true);
   const [checkingStatus, setCheckingStatus] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -112,14 +118,28 @@ export function SuperAdminLicensesView({
 
   const checkAdminStatus = useCallback(async () => {
     setCheckingStatus(true);
+    setStatusError(null);
     try {
       const res = await fetch('/api/super-admin/status');
-      const data = (await res.json()) as {
+      const parsed = await parseJsonSafe<{
         setupRequired?: boolean;
+        usingEnvPassword?: boolean;
         usingEnvLicenseSecret?: boolean;
-      };
-      setSetupRequired(Boolean(data.setupRequired));
-      setUsingEnvLicenseSecret(Boolean(data.usingEnvLicenseSecret));
+        error?: string;
+      }>(res);
+      if (!parsed.ok || !parsed.data) {
+        setStatusError(
+          parsed.rawError ||
+            parsed.data?.error ||
+            'تعذر الاتصال بخادم التحقق. تأكد من تشغيل الخادم ثم أعد المحاولة.'
+        );
+        return;
+      }
+      setSetupRequired(Boolean(parsed.data.setupRequired));
+      setUsingEnvPassword(Boolean(parsed.data.usingEnvPassword));
+      setUsingEnvLicenseSecret(Boolean(parsed.data.usingEnvLicenseSecret));
+    } catch {
+      setStatusError('تعذر الاتصال بخادم التحقق. تحقق من الإنترنت وأعد المحاولة.');
     } finally {
       setCheckingStatus(false);
     }
@@ -140,16 +160,23 @@ export function SuperAdminLicensesView({
           onAdminTokenChange(null);
           return;
         }
-        const data = (await res.json()) as {
+        const parsed = await parseJsonSafe<{
           licenses?: AdminLicenseItem[];
           logs?: ActivationLogItem[];
           usingEnvLicenseSecret?: boolean;
-        };
-        setLicenses(Array.isArray(data.licenses) ? data.licenses : []);
-        setLogs(Array.isArray(data.logs) ? data.logs : []);
-        if (typeof data.usingEnvLicenseSecret === 'boolean') {
-          setUsingEnvLicenseSecret(data.usingEnvLicenseSecret);
+          error?: string;
+        }>(res);
+        if (!parsed.ok || !parsed.data) {
+          setFormError(parsed.rawError || parsed.data?.error || 'تعذر تحميل قائمة التراخيص.');
+          return;
         }
+        setLicenses(Array.isArray(parsed.data.licenses) ? parsed.data.licenses : []);
+        setLogs(Array.isArray(parsed.data.logs) ? parsed.data.logs : []);
+        if (typeof parsed.data.usingEnvLicenseSecret === 'boolean') {
+          setUsingEnvLicenseSecret(parsed.data.usingEnvLicenseSecret);
+        }
+      } catch {
+        setFormError('تعذر الاتصال بالخادم أثناء تحميل التراخيص.');
       } finally {
         setLoadingList(false);
       }
@@ -173,14 +200,20 @@ export function SuperAdminLicensesView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'تعذر تسجيل الدخول.');
+      const parsed = await parseJsonSafe<{ token?: string; error?: string }>(res);
+      if (!parsed.ok || !parsed.data?.token) {
+        if (setupRequired && res.status === 403) {
+          await checkAdminStatus();
+        }
+        setAuthError(parsed.data?.error || parsed.rawError || 'تعذر تسجيل الدخول.');
         return;
       }
       setSetupRequired(false);
       setPassword('');
-      onAdminTokenChange(data.token);
+      setShowPassword(false);
+      onAdminTokenChange(parsed.data.token);
+    } catch {
+      setAuthError('تعذر الاتصال بخادم تسجيل الدخول. تحقق من الإنترنت وأعد المحاولة.');
     } finally {
       setAuthLoading(false);
     }
@@ -208,26 +241,28 @@ export function SuperAdminLicensesView({
           notes,
         }),
       });
-      const data = (await res.json()) as {
+      const parsed = await parseJsonSafe<{
         plainKeyOnce?: string;
         license?: AdminLicenseItem;
         error?: string;
-      };
-      if (!res.ok || !data.plainKeyOnce || !data.license) {
-        setFormError(data.error || 'تعذر توليد كود التفعيل.');
+      }>(res);
+      if (!parsed.ok || !parsed.data?.plainKeyOnce || !parsed.data?.license) {
+        setFormError(parsed.data?.error || parsed.rawError || 'تعذر توليد كود التفعيل.');
         return;
       }
       setNewlyGenerated({
-        key: data.plainKeyOnce,
-        merchantName: data.license.merchantName,
-        boundDeviceId: data.license.boundDeviceId,
-        duration: data.license.duration,
+        key: parsed.data.plainKeyOnce,
+        merchantName: parsed.data.license.merchantName,
+        boundDeviceId: parsed.data.license.boundDeviceId,
+        duration: parsed.data.license.duration,
       });
       setMerchantName('');
       setMerchantPhone('');
       setBoundDeviceId('');
       setNotes('');
       await loadLicenses(adminToken);
+    } catch {
+      setFormError('تعذر الاتصال بالخادم لتوليد كود التفعيل.');
     } finally {
       setCreating(false);
     }
@@ -303,16 +338,31 @@ export function SuperAdminLicensesView({
           <div className="p-6 space-y-4">
             {checkingStatus ? (
               <div className="text-center text-xs text-slate-500 py-6">جاري التحقق...</div>
+            ) : statusError ? (
+              <div className="space-y-3">
+                <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700 leading-relaxed">
+                  {statusError}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void checkAdminStatus()}
+                  className="w-full py-2.5 bg-[#0F2744] text-white text-xs font-semibold rounded-md hover:bg-[#17385F] cursor-pointer"
+                >
+                  إعادة المحاولة
+                </button>
+              </div>
             ) : (
               <>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   {setupRequired
                     ? 'إعداد لأول مرة: اختر كلمة مرور المشرف العام الخاصة بك وحدك لتأمين لوحة توليد وإدارة أكواد التفعيل.'
+                    : usingEnvPassword
+                    ? 'كلمة مرور المشرف العام مضبوطة عبر إعدادات الأسرار (SUPER_ADMIN_PASSWORD). أدخل نفس الكلمة بالضبط للدخول.'
                     : 'أدخل كلمة مرور المشرف العام للوصول إلى لوحة إدارة وتوليد أكواد التفعيل.'}
                 </p>
 
                 {authError && (
-                  <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+                  <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700 leading-relaxed">
                     {authError}
                   </div>
                 )}
@@ -322,15 +372,27 @@ export function SuperAdminLicensesView({
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       {setupRequired ? 'كلمة المرور الجديدة للمشرف العام' : 'كلمة مرور المشرف العام'}
                     </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="6 أحرف على الأقل"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        dir="ltr"
+                        required
+                        minLength={setupRequired ? 6 : undefined}
+                        autoComplete={setupRequired ? 'new-password' : 'current-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={setupRequired ? '6 أحرف على الأقل' : 'أدخل كلمة مرور المشرف'}
+                        className="w-full pl-9 pr-3 py-2 text-sm text-right border border-slate-300 rounded-md"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
                   <button
                     type="submit"

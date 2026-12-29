@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Check, Copy, KeyRound, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import { parseJsonSafe } from '../utils/http';
 
 interface SecurityStatus {
   usingEnvPassword: boolean;
@@ -51,10 +52,12 @@ export function SecuritySettingsPanel({ adminToken }: SecuritySettingsPanelProps
       const res = await fetch('/api/super-admin/security-settings', {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      if (res.ok) {
-        const data = (await res.json()) as SecurityStatus;
-        setStatus(data);
+      const parsed = await parseJsonSafe<SecurityStatus>(res);
+      if (parsed.ok && parsed.data) {
+        setStatus(parsed.data);
       }
+    } catch {
+      // handled cleanly by empty fallback values
     } finally {
       setLoading(false);
     }
@@ -77,15 +80,20 @@ export function SecuritySettingsPanel({ adminToken }: SecuritySettingsPanelProps
         },
         body: JSON.stringify({ currentPassword: pwCurrent, newPassword: pwNew }),
       });
-      const data = (await res.json()) as { message?: string; error?: string };
-      if (!res.ok) {
-        setPwMsg({ type: 'err', text: data.error || 'تعذر تغيير كلمة المرور.' });
+      const parsed = await parseJsonSafe<{ message?: string; error?: string }>(res);
+      if (!parsed.ok) {
+        setPwMsg({
+          type: 'err',
+          text: parsed.data?.error || parsed.rawError || 'تعذر تغيير كلمة المرور.',
+        });
         return;
       }
-      setPwMsg({ type: 'ok', text: data.message || 'تم تحديث كلمة المرور.' });
+      setPwMsg({ type: 'ok', text: parsed.data?.message || 'تم تحديث كلمة المرور.' });
       setPwCurrent('');
       setPwNew('');
       await loadStatus();
+    } catch {
+      setPwMsg({ type: 'err', text: 'تعذر الاتصال بالخادم. حاول مجدداً.' });
     } finally {
       setPwSaving(false);
     }
@@ -104,14 +112,19 @@ export function SecuritySettingsPanel({ adminToken }: SecuritySettingsPanelProps
         },
         body: JSON.stringify({ currentPassword: fkCurrent, newKey: fkNew }),
       });
-      const data = (await res.json()) as { message?: string; error?: string };
-      if (!res.ok) {
-        setFkMsg({ type: 'err', text: data.error || 'تعذر تحديث مفتاح تشفير فوري.' });
+      const parsed = await parseJsonSafe<{ message?: string; error?: string }>(res);
+      if (!parsed.ok) {
+        setFkMsg({
+          type: 'err',
+          text: parsed.data?.error || parsed.rawError || 'تعذر تحديث مفتاح تشفير فوري.',
+        });
         return;
       }
-      setFkMsg({ type: 'ok', text: data.message || 'تم تحديث مفتاح تشفير فوري.' });
+      setFkMsg({ type: 'ok', text: parsed.data?.message || 'تم تحديث مفتاح تشفير فوري.' });
       setFkCurrent('');
       await loadStatus();
+    } catch {
+      setFkMsg({ type: 'err', text: 'تعذر الاتصال بالخادم. حاول مجدداً.' });
     } finally {
       setFkSaving(false);
     }
@@ -134,15 +147,20 @@ export function SecuritySettingsPanel({ adminToken }: SecuritySettingsPanelProps
           confirmInvalidate: lsConfirm,
         }),
       });
-      const data = (await res.json()) as { message?: string; error?: string };
-      if (!res.ok) {
-        setLsMsg({ type: 'err', text: data.error || 'تعذر تحديث مفتاح تشفير التراخيص.' });
+      const parsed = await parseJsonSafe<{ message?: string; error?: string }>(res);
+      if (!parsed.ok) {
+        setLsMsg({
+          type: 'err',
+          text: parsed.data?.error || parsed.rawError || 'تعذر تحديث مفتاح تشفير التراخيص.',
+        });
         return;
       }
-      setLsMsg({ type: 'ok', text: data.message || 'تم تحديث مفتاح تشفير التراخيص.' });
+      setLsMsg({ type: 'ok', text: parsed.data?.message || 'تم تحديث مفتاح تشفير التراخيص.' });
       setLsCurrent('');
       setLsConfirm(false);
       await loadStatus();
+    } catch {
+      setLsMsg({ type: 'err', text: 'تعذر الاتصال بالخادم. حاول مجدداً.' });
     } finally {
       setLsSaving(false);
     }

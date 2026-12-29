@@ -12,10 +12,17 @@ const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // --- Server-Side Encryption & Session Signing Keys (never stored on disk) ---
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const SESSION_SEED =
+  (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? process.env.SESSION_SECRET.trim()
+    : '') ||
+  (process.env.LICENSE_HMAC_SECRET || '').trim() ||
+  (process.env.FAWRY_ENCRYPTION_KEY || '').trim() ||
+  (process.env.SUPER_ADMIN_PASSWORD || '').trim();
+
+const SESSION_SECRET = SESSION_SEED
+  ? crypto.createHmac('sha256', SESSION_SEED).update('container_erp_session_v1').digest('hex')
+  : crypto.randomBytes(32).toString('hex');
 
 let USING_ENV_ENCRYPTION_KEY = Boolean(
   process.env.FAWRY_ENCRYPTION_KEY && process.env.FAWRY_ENCRYPTION_KEY.trim().length > 0
@@ -1025,23 +1032,34 @@ app.get('/api/super-admin/status', (_req: Request, res: Response) => {
 // One-time bootstrap claim (locks immediately once claimed or when SUPER_ADMIN_PASSWORD env is set)
 app.post('/api/super-admin/setup', (req: Request, res: Response) => {
   if (ENV_SUPER_ADMIN_PASSWORD) {
-    res.status(403).json({ error: 'تم ضبط كلمة مرور المشرف عبر متغيرات البيئة بالفعل.' });
+    res.status(403).json({
+      error:
+        'تم ضبط كلمة مرور المشرف عبر متغيرات البيئة (SUPER_ADMIN_PASSWORD) بالفعل — استخدم صفحة الدخول مباشرة بنفس الكلمة.',
+    });
     return;
   }
   const store = loadLicenseStore();
   if (store.adminHash && store.adminSalt) {
-    res.status(403).json({ error: 'تم إعداد كلمة مرور المشرف العام مسبقاً.' });
+    res.status(403).json({ error: 'تم إعداد كلمة مرور المشرف العام مسبقاً. يرجى تسجيل الدخول.' });
     return;
   }
   const password = String(req.body?.password ?? '');
-  if (password.length < 6 || password.length > 128) {
+  if (password.trim().length < 6 || password.length > 128) {
     res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.' });
     return;
   }
   const { salt, hash } = hashPassword(password);
   store.adminSalt = salt;
   store.adminHash = hash;
-  saveLicenseStore(store);
+  try {
+    saveLicenseStore(store);
+  } catch {
+    res.status(500).json({
+      error:
+        'تعذر حفظ كلمة المرور على قرص الاستضافة. أضف المتغير SUPER_ADMIN_PASSWORD في إعدادات الأسرار (Secrets) ثم أعد نشر الموقع.',
+    });
+    return;
+  }
 
   res.status(201).json({ token: signAdminToken() });
 });
@@ -1051,11 +1069,16 @@ function verifyCurrentSuperAdminPassword(password: string): { ok: boolean; error
     return { ok: false, error: 'يرجى إدخال كلمة المرور الحالية.' };
   }
   if (ENV_SUPER_ADMIN_PASSWORD) {
-    const a = Buffer.from(password, 'utf8');
+    const candidate = password.trim();
+    const a = Buffer.from(candidate, 'utf8');
     const b = Buffer.from(ENV_SUPER_ADMIN_PASSWORD, 'utf8');
     return a.length === b.length && crypto.timingSafeEqual(a, b)
       ? { ok: true }
-      : { ok: false, error: 'كلمة مرور المشرف العام غير صحيحة.' };
+      : {
+          ok: false,
+          error:
+            'كلمة مرور المشرف العام غير مطابقة للقيمة المضبوطة في إعدادات الأسرار (SUPER_ADMIN_PASSWORD).',
+        };
   }
   const store = loadLicenseStore();
   if (!store.adminHash || !store.adminSalt) {
@@ -1497,11 +1520,15 @@ app.post('/api/license/verify', (req: Request, res: Response) => {
     return;
   }
 
-  // Update lastSeen quietly
+  // Update lastSeen quietly without failing verification on read-only containers
   const devEntry = match.activatedDevices.find((d) => d.deviceId === deviceId);
   if (devEntry) {
     devEntry.lastSeenAt = new Date().toISOString();
-    saveLicenseStore(store);
+    try {
+      saveLicenseStore(store);
+    } catch {
+      // ignore non-critical heartbeat write errors
+    }
   }
 
   res.json({
@@ -1515,9 +1542,42 @@ app.post('/api/license/verify', (req: Request, res: Response) => {
   });
 });
 
+// Ensure unknown /api routes always return JSON instead of SPA index.html
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'المسار غير موجود.' });
+});
+
+// JSON error handler for API routes (e.g., malformed JSON or read-only storage)
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (req.path.startsWith('/api/')) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'EROFS' || code === 'EACCES' || code === 'EPERM') {
+      res.status(500).json({
+        error:
+          'تعذر الحفظ على قرص الاستضافة. يُنصح بضبط المفاتيح في إعدادات الأسرار (Secrets).',
+      });
+      return;
+    }
+    res.status(500).json({ error: 'حدث خطأ غير متوقع في الخادم.' });
+    return;
+  }
+  next(err);
+});
+
 // --- Vite Middleware in Dev / Static dist in Prod ---
 async function start() {
-  if (!IS_PROD) {
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndex = path.resolve(distDir, 'index.html');
+  const useStatic = IS_PROD || fs.existsSync(distIndex);
+
+  if (!useStatic) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1525,10 +1585,9 @@ async function start() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
+      res.sendFile(distIndex);
     });
   }
 
