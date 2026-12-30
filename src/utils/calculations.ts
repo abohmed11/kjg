@@ -885,3 +885,224 @@ export function calculateContractTotals(
     grandTotal,
   };
 }
+
+export function normalizeDateRange(fromDate: string, toDate: string): { from: string; to: string } {
+  const f = fromDate?.trim() || '';
+  const t = toDate?.trim() || '';
+  if (f && t && f > t) return { from: t, to: f };
+  return { from: f, to: t };
+}
+
+export function filterBookingsByDateRange(
+  bookings: ComputedBooking[],
+  fromDate: string,
+  toDate: string
+): ComputedBooking[] {
+  const { from, to } = normalizeDateRange(fromDate, toDate);
+  if (!from && !to) return bookings;
+  return bookings.filter((b) => {
+    const payDate = effectivePaymentDate(b).date;
+    const dates = [b.deliveryDate, b.pickupDate || '', payDate].filter(
+      (d) => d && d.length === 10
+    );
+    return dates.some((d) => (!from || d >= from) && (!to || d <= to));
+  });
+}
+
+export interface DailyCollectionBreakdownRow {
+  date: string;
+  weekday: string;
+  issuedCount: number;
+  issuedValue: number;
+  collectedCount: number;
+  collectedValue: number;
+  unpaidCount: number;
+  unpaidValue: number;
+}
+
+export interface DateRangeReportRow extends DailyReportRow {
+  movementDate: string;
+}
+
+export interface DateRangeReportSummary {
+  fromDate: string;
+  toDate: string;
+  isSingleDay: boolean;
+  rows: DateRangeReportRow[];
+  dailyBreakdown: DailyCollectionBreakdownRow[];
+  breakdownTotals: {
+    issuedCount: number;
+    issuedValue: number;
+    collectedCount: number;
+    collectedValue: number;
+    unpaidCount: number;
+    unpaidValue: number;
+  };
+  deliveredCount: number;
+  pickedUpCount: number;
+  collectionCount: number;
+  cashCollected: number;
+  transferCollected: number;
+  contractCollected: number;
+  otherCollected: number;
+  totalCollected: number;
+  totalAmountForMovements: number;
+  totalUnpaidForMovements: number;
+  usedFallbackCount: number;
+}
+
+export function summarizeDateRangeReport(
+  bookings: ComputedBooking[],
+  rawFromDate: string,
+  rawToDate: string
+): DateRangeReportSummary {
+  const { from, to } = normalizeDateRange(
+    rawFromDate || todayISO(),
+    rawToDate || rawFromDate || todayISO()
+  );
+  const start = from || to;
+  const end = to || from;
+  const isSingleDay = start === end;
+
+  const inRange = (d: string | undefined) => Boolean(d && d.length === 10 && d >= start && d <= end);
+
+  const rows: DateRangeReportRow[] = [];
+  let deliveredCount = 0;
+  let pickedUpCount = 0;
+  let collectionCount = 0;
+  let cashCollected = 0;
+  let transferCollected = 0;
+  let contractCollected = 0;
+  let otherCollected = 0;
+  let totalAmountForMovements = 0;
+  let totalUnpaidForMovements = 0;
+  let usedFallbackCount = 0;
+
+  for (const b of bookings) {
+    const isDelivery = inRange(b.deliveryDate);
+    const isPickup = inRange(b.pickupDate);
+    const payInfo = effectivePaymentDate(b);
+    const isCollection = inRange(payInfo.date) && b.collected > 0;
+
+    if (!isDelivery && !isPickup && !isCollection) continue;
+
+    const movementLabels: string[] = [];
+    if (isDelivery) {
+      movementLabels.push('توصيل');
+      deliveredCount += 1;
+    }
+    if (isPickup) {
+      movementLabels.push('تفريغ');
+      pickedUpCount += 1;
+    }
+    if (isCollection) {
+      movementLabels.push('تحصيل');
+      collectionCount += 1;
+      if (payInfo.isFallback) usedFallbackCount += 1;
+      if (b.paymentMethod === 'cash') cashCollected = roundMoney(cashCollected + b.collected);
+      else if (b.paymentMethod === 'transfer') transferCollected = roundMoney(transferCollected + b.collected);
+      else if (b.paymentMethod === 'contract') contractCollected = roundMoney(contractCollected + b.collected);
+      else otherCollected = roundMoney(otherCollected + b.collected);
+    }
+
+    totalAmountForMovements = roundMoney(totalAmountForMovements + b.amount);
+    totalUnpaidForMovements = roundMoney(totalUnpaidForMovements + b.unpaidAmount);
+
+    const driverParts: string[] = [];
+    if (isDelivery && b.deliveryDriver) driverParts.push(`توصيل: ${b.deliveryDriver}`);
+    if (isPickup && b.pickupDriver) driverParts.push(`تفريغ: ${b.pickupDriver}`);
+    if (driverParts.length === 0) {
+      const fallback = b.pickupDriver || b.deliveryDriver;
+      if (fallback) driverParts.push(fallback);
+    }
+
+    const movementDate =
+      (isDelivery && b.deliveryDate) ||
+      (isPickup && b.pickupDate) ||
+      (isCollection && payInfo.date) ||
+      start;
+
+    rows.push({
+      booking: b,
+      isDelivery,
+      isPickup,
+      isCollection,
+      collectedUsedFallbackDate: isCollection && payInfo.isFallback,
+      movementLabels,
+      driverLabel: driverParts.join(' · ') || '—',
+      movementDate,
+    });
+  }
+
+  rows.sort((a, b) => b.movementDate.localeCompare(a.movementDate));
+
+  // Build blue-Excel style daily breakdown for all days inside [start, end] that have issued bookings
+  const dayMap = new Map<string, ComputedBooking[]>();
+  for (const b of bookings) {
+    if (inRange(b.deliveryDate)) {
+      const list = dayMap.get(b.deliveryDate) || [];
+      list.push(b);
+      dayMap.set(b.deliveryDate, list);
+    }
+  }
+
+  const dailyBreakdown: DailyCollectionBreakdownRow[] = Array.from(dayMap.entries())
+    .sort(([dA], [dB]) => dA.localeCompare(dB))
+    .map(([date, list]) => {
+      const [y, m, d] = date.split('-').map(Number);
+      const weekday = ARABIC_DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+      return {
+        date,
+        weekday,
+        issuedCount: list.length,
+        issuedValue: roundMoney(list.reduce((s, b) => s + b.amount, 0)),
+        collectedCount: list.filter((b) => b.collected > 0).length,
+        collectedValue: roundMoney(list.reduce((s, b) => s + b.collected, 0)),
+        unpaidCount: list.filter((b) => b.unpaidAmount > 0).length,
+        unpaidValue: roundMoney(list.reduce((s, b) => s + b.unpaidAmount, 0)),
+      };
+    });
+
+  const breakdownTotals = dailyBreakdown.reduce(
+    (acc, r) => ({
+      issuedCount: acc.issuedCount + r.issuedCount,
+      issuedValue: roundMoney(acc.issuedValue + r.issuedValue),
+      collectedCount: acc.collectedCount + r.collectedCount,
+      collectedValue: roundMoney(acc.collectedValue + r.collectedValue),
+      unpaidCount: acc.unpaidCount + r.unpaidCount,
+      unpaidValue: roundMoney(acc.unpaidValue + r.unpaidValue),
+    }),
+    {
+      issuedCount: 0,
+      issuedValue: 0,
+      collectedCount: 0,
+      collectedValue: 0,
+      unpaidCount: 0,
+      unpaidValue: 0,
+    }
+  );
+
+  const totalCollected = roundMoney(
+    cashCollected + transferCollected + contractCollected + otherCollected
+  );
+
+  return {
+    fromDate: start,
+    toDate: end,
+    isSingleDay,
+    rows,
+    dailyBreakdown,
+    breakdownTotals,
+    deliveredCount,
+    pickedUpCount,
+    collectionCount,
+    cashCollected,
+    transferCollected,
+    contractCollected,
+    otherCollected,
+    totalCollected,
+    totalAmountForMovements,
+    totalUnpaidForMovements,
+    usedFallbackCount,
+  };
+}

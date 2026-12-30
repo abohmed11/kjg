@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Download, Plus, Trash2, Upload } from 'lucide-react';
+import { Database, Download, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import type { CompanySettings, ContainerStatus, Driver, FleetContainer } from '../types';
 import {
   CONTAINER_STATUS_LABELS,
@@ -22,6 +22,7 @@ interface FleetSettingsViewProps {
   onDeleteDriver: (id: string) => Promise<void>;
   onSaveSettings: (data: Omit<CompanySettings, 'ownerId' | 'updatedAt'>) => Promise<void>;
   onSeedSample: () => Promise<void>;
+  onRequestReset: () => void;
   onExportBackup: () => void;
   onImportBackup: (fileText: string) => void;
   seeding: boolean;
@@ -39,6 +40,7 @@ export function FleetSettingsView({
   onDeleteDriver,
   onSaveSettings,
   onSeedSample,
+  onRequestReset,
   onExportBackup,
   onImportBackup,
   seeding,
@@ -192,9 +194,18 @@ export function FleetSettingsView({
             type="button"
             onClick={() => void onSeedSample()}
             disabled={seeding}
-            className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F2744] bg-sky-50 border border-sky-200 rounded-md hover:bg-sky-100 cursor-pointer disabled:opacity-60 whitespace-nowrap"
           >
-            {seeding ? 'جاري التحميل...' : 'بيانات تجريبية'}
+            <Database className="w-3.5 h-3.5" />
+            {seeding ? 'جاري الإضافة...' : 'إضافة بيانات تجريبية'}
+          </button>
+          <button
+            type="button"
+            onClick={onRequestReset}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            مسح وتصفير البيانات
           </button>
         </div>
       </div>

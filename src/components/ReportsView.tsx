@@ -1,16 +1,18 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownToLine, ChevronLeft, ChevronRight, Printer } from 'lucide-react';
+import { ArrowDownToLine, Calendar, ChevronLeft, ChevronRight, Printer, RotateCcw } from 'lucide-react';
 import type { ComputedBooking } from '../types';
 import {
   addDaysISO,
   exportBookingsToExcelCSV,
   exportRowsToExcelCSV,
+  filterBookingsByDateRange,
   formatCurrency,
   formatDisplayDate,
   formatPlainNumber,
+  normalizeDateRange,
   PAYMENT_METHOD_LABELS,
   STATUS_LABELS,
-  summarizeDailyReport,
+  summarizeDateRangeReport,
   summarizeFullReport,
   summarizeMonthlyCollectionReport,
   todayISO,
@@ -19,20 +21,48 @@ import {
 interface ReportsViewProps {
   mode: 'daily-report' | 'report';
   bookings: ComputedBooking[];
-  onPrintDaily: (date: string) => void;
-  onPrintFull: (year: number) => void;
+  onPrintDaily: (fromDate: string, toDate?: string) => void;
+  onPrintFull: (year: number, fromDate?: string, toDate?: string) => void;
 }
 
 export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: ReportsViewProps) {
-  const [reportDate, setReportDate] = useState(todayISO());
-  const [reportYear, setReportYear] = useState(() => Number(todayISO().slice(0, 4)) || 2026);
+  const today = todayISO();
+  const monthStart = `${today.slice(0, 7)}-01`;
+
+  // Daily / Period report state
+  const [fromDate, setFromDate] = useState(today);
+  const [toDate, setToDate] = useState(today);
+
+  // Comprehensive report state
+  const [reportYear, setReportYear] = useState(() => Number(today.slice(0, 4)) || 2026);
+  const [fullFromDate, setFullFromDate] = useState('');
+  const [fullToDate, setFullToDate] = useState('');
 
   const daily = useMemo(
-    () => summarizeDailyReport(bookings, reportDate),
-    [bookings, reportDate]
+    () => summarizeDateRangeReport(bookings, fromDate, toDate),
+    [bookings, fromDate, toDate]
   );
 
-  const full = useMemo(() => summarizeFullReport(bookings), [bookings]);
+  const hasFullDateFilter = Boolean(fullFromDate || fullToDate);
+  const fullNormalized = useMemo(
+    () => normalizeDateRange(fullFromDate, fullToDate),
+    [fullFromDate, fullToDate]
+  );
+  const fullFilteredBookings = useMemo(
+    () => (hasFullDateFilter ? filterBookingsByDateRange(bookings, fullFromDate, fullToDate) : bookings),
+    [bookings, hasFullDateFilter, fullFromDate, fullToDate]
+  );
+
+  const full = useMemo(() => summarizeFullReport(fullFilteredBookings), [fullFilteredBookings]);
+
+  const fullPeriodSummary = useMemo(() => {
+    if (!hasFullDateFilter) return null;
+    return summarizeDateRangeReport(
+      bookings,
+      fullNormalized.from || '2000-01-01',
+      fullNormalized.to || '2099-12-31'
+    );
+  }, [bookings, hasFullDateFilter, fullNormalized]);
 
   const monthly = useMemo(
     () => summarizeMonthlyCollectionReport(bookings, reportYear),
@@ -72,6 +102,7 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
 
   const handleExportDailyExcel = () => {
     const headers = [
+      'التاريخ',
       'نوع الحركة',
       'رقم الحاوية',
       'العميل',
@@ -86,6 +117,7 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
       'ملاحظة',
     ];
     const rows = daily.rows.map((r) => [
+      formatDisplayDate(r.movementDate),
       r.movementLabels.join(' + '),
       r.booking.containerNumber,
       r.booking.customerName || '',
@@ -94,12 +126,15 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
       STATUS_LABELS[r.booking.status] || r.booking.status,
       r.driverLabel,
       r.booking.amount,
-      r.booking.collected,
+      r.isCollection ? r.booking.collected : 0,
       r.booking.unpaidAmount,
       PAYMENT_METHOD_LABELS[r.booking.paymentMethod] || r.booking.paymentMethod,
       r.booking.paymentNote || '',
     ]);
     rows.push([
+      daily.isSingleDay
+        ? formatDisplayDate(daily.fromDate)
+        : `${formatDisplayDate(daily.fromDate)} إلى ${formatDisplayDate(daily.toDate)}`,
       'الإجمالي',
       `${daily.rows.length} حركة`,
       '',
@@ -113,7 +148,8 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
       '',
       `كاش: ${daily.cashCollected} | تحويل: ${daily.transferCollected} | عقد: ${daily.contractCollected}`,
     ]);
-    exportRowsToExcelCSV(headers, rows, `تقرير_يومي_${reportDate}`);
+    const label = daily.isSingleDay ? daily.fromDate : `${daily.fromDate}_الى_${daily.toDate}`;
+    exportRowsToExcelCSV(headers, rows, `تقرير_${label}`);
   };
 
   const handleExportSummaryExcel = () => {
@@ -145,73 +181,116 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
   };
 
   if (mode === 'daily-report') {
-    const today = todayISO();
     const yesterday = addDaysISO(today, -1);
     const tomorrow = addDaysISO(today, 1);
+    const last7 = addDaysISO(today, -6);
+    const last30 = addDaysISO(today, -29);
+
+    const presets = [
+      { label: 'أمس', from: yesterday, to: yesterday },
+      { label: 'اليوم', from: today, to: today },
+      { label: 'بكرا', from: tomorrow, to: tomorrow },
+      { label: 'آخر 7 أيام', from: last7, to: today },
+      { label: 'آخر 30 يوم', from: last30, to: today },
+      { label: 'هذا الشهر', from: monthStart, to: today },
+    ];
+
+    const rangeLabel = daily.isSingleDay
+      ? `يوم ${formatDisplayDate(daily.fromDate)}`
+      : `الفترة من ${formatDisplayDate(daily.fromDate)} إلى ${formatDisplayDate(daily.toDate)}`;
 
     return (
       <div className="space-y-5">
-        {/* Date & Actions Bar */}
-        <div className="bg-white border border-slate-200 rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label className="text-xs font-bold text-slate-800">اختر اليوم:</label>
-            <input
-              type="date"
-              value={reportDate}
-              onChange={(e) => setReportDate(e.target.value)}
-              className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
-            />
-            <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-md">
-              {[
-                { label: 'أمس', iso: yesterday },
-                { label: 'اليوم', iso: today },
-                { label: 'بكرا', iso: tomorrow },
-              ].map((btn) => (
+        {/* Date Range Search & Actions Bar */}
+        <div className="bg-white border border-slate-200 rounded-md p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F2744]">
+                <Calendar className="w-4 h-4" />
+                البحث بالأيام:
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label className="text-[11px] font-semibold text-slate-600">من</label>
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setFromDate(next);
+                    if (next && toDate && next > toDate) setToDate(next);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label className="text-[11px] font-semibold text-slate-600">إلى</label>
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setToDate(next);
+                    if (next && fromDate && next < fromDate) setFromDate(next);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0F2744]"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportDailyExcel}
+                disabled={daily.rows.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
+                تصدير Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => onPrintDaily(daily.fromDate, daily.toDate)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F2744] rounded-md hover:bg-[#17385F] cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                طباعة التقرير
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+            <span className="text-[11px] text-slate-500 ml-1">اختيار سريع:</span>
+            {presets.map((btn) => {
+              const active = fromDate === btn.from && toDate === btn.to;
+              return (
                 <button
                   key={btn.label}
                   type="button"
-                  onClick={() => setReportDate(btn.iso)}
-                  className={`px-3 py-1 text-xs font-semibold rounded cursor-pointer transition-colors ${
-                    reportDate === btn.iso
-                      ? 'bg-[#0F2744] text-white'
-                      : 'text-slate-700 hover:bg-slate-200'
+                  onClick={() => {
+                    setFromDate(btn.from);
+                    setToDate(btn.to);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded border cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#0F2744] text-white border-[#0F2744]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
                   {btn.label}
                 </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportDailyExcel}
-              disabled={daily.rows.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-            >
-              <ArrowDownToLine className="w-3.5 h-3.5" />
-              تصدير Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => onPrintDaily(reportDate)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F2744] rounded-md hover:bg-[#17385F] cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              طباعة التقرير
-            </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Daily Totals Strip */}
+        {/* Daily / Period Totals Strip */}
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 bg-white border border-slate-200 rounded-md divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200">
           <div className="p-4">
-            <div className="text-[11px] text-slate-500">توصيلات اليوم</div>
+            <div className="text-[11px] text-slate-500">التوصيلات</div>
             <div className="text-xl font-mono font-bold text-slate-900 mt-1">{daily.deliveredCount}</div>
           </div>
           <div className="p-4">
-            <div className="text-[11px] text-slate-500">تفريغات اليوم</div>
+            <div className="text-[11px] text-slate-500">التفريغات</div>
             <div className="text-xl font-mono font-bold text-red-700 mt-1">{daily.pickedUpCount}</div>
           </div>
           <div className="p-4">
@@ -252,26 +331,29 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
           </div>
         )}
 
-        {/* Daily Movements Table */}
+        {/* Daily / Range Movements Table */}
         <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50/60">
             <h3 className="text-xs font-bold text-slate-900">
-              تفاصيل حركات يوم {formatDisplayDate(reportDate)} ({daily.rows.length} حركة)
+              تفاصيل حركات {rangeLabel} ({daily.rows.length} حركة)
             </h3>
             <span className="text-[11px] text-slate-500">
-              عمليات التحصيل في هذا اليوم: {daily.collectionCount}
+              عمليات التحصيل في هذه الفترة: {daily.collectionCount}
             </span>
           </div>
 
           {daily.rows.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500">
-              لا توجد حركات توصيل أو تفريغ أو تحصيل مسجلة في يوم {formatDisplayDate(reportDate)}.
+              لا توجد حركات توصيل أو تفريغ أو تحصيل مسجلة خلال {rangeLabel}.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs border-collapse whitespace-nowrap">
                 <thead>
                   <tr className="bg-[#0F2744] text-white">
+                    {!daily.isSingleDay && (
+                      <th className="px-3 py-2.5 text-center border-l border-white/15">التاريخ</th>
+                    )}
                     <th className="px-3 py-2.5 text-center border-l border-white/15">نوع الحركة</th>
                     <th className="px-3 py-2.5 text-center border-l border-white/15">رقم الحاوية</th>
                     <th className="px-3 py-2.5 text-right border-l border-white/15">العميل</th>
@@ -289,6 +371,11 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
                     const b = r.booking;
                     return (
                       <tr key={b.id} className={idx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'}>
+                        {!daily.isSingleDay && (
+                          <td className="px-3 py-2.5 text-center font-mono num-ltr text-slate-700 border-l border-slate-200">
+                            {formatDisplayDate(r.movementDate)}
+                          </td>
+                        )}
                         <td className="px-3 py-2.5 text-center font-semibold text-[#0F2744] border-l border-slate-200">
                           {r.movementLabels.join(' + ')}
                         </td>
@@ -332,8 +419,11 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
                 </tbody>
                 <tfoot>
                   <tr className="bg-slate-100 border-t-2 border-[#0F2744] font-bold text-slate-900">
-                    <td colSpan={6} className="px-3 py-2.5 text-right border-l border-slate-200">
-                      إجمالي اليوم ({daily.rows.length} حركة — توصيل: {daily.deliveredCount} | تفريغ: {daily.pickedUpCount} | تحصيل: {daily.collectionCount})
+                    <td
+                      colSpan={daily.isSingleDay ? 6 : 7}
+                      className="px-3 py-2.5 text-right border-l border-slate-200"
+                    >
+                      إجمالي الفترة ({daily.rows.length} حركة — توصيل: {daily.deliveredCount} | تفريغ: {daily.pickedUpCount} | تحصيل: {daily.collectionCount})
                     </td>
                     <td className="px-3 py-2.5 text-center font-mono border-l border-slate-200">
                       {formatCurrency(daily.totalAmountForMovements)}
@@ -358,45 +448,309 @@ export function ReportsView({ mode, bookings, onPrintDaily, onPrintFull }: Repor
   }
 
   // Comprehensive Report (mode === 'report') — Pure, Clear Tabular Arabic Reports (No Charts / No Arrows)
+  const yesterday = addDaysISO(today, -1);
+  const last7 = addDaysISO(today, -6);
+  const last30 = addDaysISO(today, -29);
+  const fullPresets = [
+    { label: 'كل الأيام', from: '', to: '' },
+    { label: 'اليوم', from: today, to: today },
+    { label: 'أمس', from: yesterday, to: yesterday },
+    { label: 'آخر 7 أيام', from: last7, to: today },
+    { label: 'آخر 30 يوم', from: last30, to: today },
+    { label: 'هذا الشهر', from: monthStart, to: today },
+  ];
+
+  const handleExportPeriodDailyBreakdownExcel = () => {
+    if (!fullPeriodSummary) return;
+    const headers = [
+      'التاريخ',
+      'اليوم',
+      'عدد الإيصالات المصدرة للتحصيل',
+      'قيمة الإيصالات المصدرة',
+      'عدد الإيصالات المحصلة',
+      'قيمة التحصيل',
+      'عدد الإيصالات غير المحصلة',
+      'المتبقي (غير محصل)',
+    ];
+    const rows = fullPeriodSummary.dailyBreakdown.map((r) => [
+      formatDisplayDate(r.date),
+      r.weekday,
+      r.issuedCount,
+      r.issuedValue,
+      r.collectedCount,
+      r.collectedValue,
+      r.unpaidCount,
+      r.unpaidValue,
+    ]);
+    rows.push([
+      'الإجمالي',
+      '',
+      fullPeriodSummary.breakdownTotals.issuedCount,
+      fullPeriodSummary.breakdownTotals.issuedValue,
+      fullPeriodSummary.breakdownTotals.collectedCount,
+      fullPeriodSummary.breakdownTotals.collectedValue,
+      fullPeriodSummary.breakdownTotals.unpaidCount,
+      fullPeriodSummary.breakdownTotals.unpaidValue,
+    ]);
+    exportRowsToExcelCSV(
+      headers,
+      rows,
+      `تقرير_فترة_${fullNormalized.from || 'الكل'}_الى_${fullNormalized.to || 'اليوم'}`
+    );
+  };
+
   return (
     <div className="space-y-5">
-      {/* Actions Bar */}
-      <div className="bg-white border border-slate-200 rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-bold text-[#0F2744]">التقرير المالي والتشغيلي الشامل</h2>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            أرقام وجداول واضحة ومباشرة تشمل جميع الحجوزات المسجلة ({full.totalBookings} حجز).
-          </p>
+      {/* Actions + Custom Day Range Search Bar */}
+      <div className="bg-white border border-slate-200 rounded-md p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-[#0F2744]">التقرير المالي والتشغيلي الشامل</h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {hasFullDateFilter
+                ? `عرض النتائج للفترة المختارة (${fullNormalized.from ? formatDisplayDate(fullNormalized.from) : 'البداية'} إلى ${fullNormalized.to ? formatDisplayDate(fullNormalized.to) : 'الآن'}) — ${full.totalBookings} حجز.`
+                : `أرقام وجداول واضحة ومباشرة تشمل جميع الحجوزات المسجلة (${full.totalBookings} حجز).`}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportSummaryExcel}
+              disabled={full.districts.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5" />
+              تصدير ملخص الأحياء
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                exportBookingsToExcelCSV(
+                  fullFilteredBookings,
+                  hasFullDateFilter ? 'تقرير_فترة_محددة' : 'التقرير_الشامل_كل_الحجوزات'
+                )
+              }
+              disabled={fullFilteredBookings.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5" />
+              تصدير الحجوزات
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onPrintFull(
+                  reportYear,
+                  hasFullDateFilter ? fullNormalized.from : undefined,
+                  hasFullDateFilter ? fullNormalized.to : undefined
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E507B] rounded-md hover:bg-[#173E60] cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              طباعة التقرير {hasFullDateFilter ? '(الفترة المختارة)' : `(${reportYear})`}
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportSummaryExcel}
-            disabled={full.districts.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-          >
-            <ArrowDownToLine className="w-3.5 h-3.5" />
-            تصدير ملخص الأحياء
-          </button>
-          <button
-            type="button"
-            onClick={() => exportBookingsToExcelCSV(bookings, 'التقرير_الشامل_كل_الحجوزات')}
-            disabled={bookings.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-          >
-            <ArrowDownToLine className="w-3.5 h-3.5" />
-            تصدير كل الحجوزات
-          </button>
-          <button
-            type="button"
-            onClick={() => onPrintFull(reportYear)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E507B] rounded-md hover:bg-[#173E60] cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            طباعة التقرير ({reportYear})
-          </button>
+
+        {/* Date Range Search Controls */}
+        <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E507B]">
+              <Calendar className="w-4 h-4" />
+              بحث بالأيام:
+            </span>
+            <div className="flex items-center gap-1.5">
+              <label className="text-[11px] font-semibold text-slate-600">من</label>
+              <input
+                type="date"
+                value={fullFromDate}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setFullFromDate(next);
+                  if (next && fullToDate && next > fullToDate) setFullToDate(next);
+                }}
+                className="px-2.5 py-1 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#1E507B]"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <label className="text-[11px] font-semibold text-slate-600">إلى</label>
+              <input
+                type="date"
+                value={fullToDate}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setFullToDate(next);
+                  if (next && fullFromDate && next < fullFromDate) setFullFromDate(next);
+                }}
+                className="px-2.5 py-1 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#1E507B]"
+              />
+            </div>
+            {hasFullDateFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFullFromDate('');
+                  setFullToDate('');
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded hover:bg-red-100 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                مسح
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {fullPresets.map((p) => {
+              const active = fullFromDate === p.from && fullToDate === p.to;
+              return (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => {
+                    setFullFromDate(p.from);
+                    setFullToDate(p.to);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded border cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#1E507B] text-white border-[#1E507B]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
+
+      {/* Filtered Custom Days Blue Excel Table (Shown when user searches by specific days!) */}
+      {hasFullDateFilter && fullPeriodSummary && (
+        <div className="bg-white border border-[#2F6B96]/40 rounded-md overflow-hidden shadow-sm">
+          <div className="px-4 py-3 bg-[#EBF3F9] border-b border-[#2F6B96]/25 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-[#1E507B]">
+              تقرير الأيام المختارة (من{' '}
+              {fullNormalized.from ? formatDisplayDate(fullNormalized.from) : 'البداية'} إلى{' '}
+              {fullNormalized.to ? formatDisplayDate(fullNormalized.to) : 'اليوم'})
+            </h3>
+            <button
+              type="button"
+              onClick={handleExportPeriodDailyBreakdownExcel}
+              disabled={fullPeriodSummary.dailyBreakdown.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E507B] bg-white border border-[#2F6B96]/40 rounded hover:bg-sky-50 disabled:opacity-50 cursor-pointer"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5" />
+              تصدير جدول الأيام Excel
+            </button>
+          </div>
+
+          {fullPeriodSummary.dailyBreakdown.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500">
+              لا توجد إيصالات أو حجوزات مسجلة في الأيام المختارة.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm border-collapse whitespace-nowrap">
+                <thead>
+                  <tr className="bg-[#3376A3] text-white font-bold">
+                    <th className="px-4 py-2.5 text-center border-l border-white/25">اليوم / التاريخ</th>
+                    <th className="px-4 py-2.5 text-center border-l border-white/25">
+                      عدد الإيصالات المصدرة
+                    </th>
+                    <th className="px-4 py-2.5 text-center border-l border-white/25">
+                      قيمة الإيصالات المصدرة
+                    </th>
+                    <th className="px-4 py-2.5 text-center border-l border-white/25">
+                      عدد الإيصالات المحصلة
+                    </th>
+                    <th className="px-4 py-2.5 text-center border-l border-white/25">
+                      قيمة التحصيل
+                    </th>
+                    <th className="px-4 py-2.5 text-center border-l border-white/25">
+                      عدد غير المحصلة
+                    </th>
+                    <th className="px-4 py-2.5 text-center">المتبقي (غير محصل)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fullPeriodSummary.dailyBreakdown.map((r, idx) => (
+                    <tr
+                      key={r.date}
+                      className={
+                        r.date === today
+                          ? 'bg-[#9BD0EB] text-[#0F2744] font-bold'
+                          : idx % 2 === 0
+                          ? 'bg-[#E3E8EE] text-[#111827] font-semibold'
+                          : 'bg-[#F4F7FA] text-[#111827] font-semibold'
+                      }
+                    >
+                      <td className="px-4 py-2 text-center border-b border-l border-slate-300">
+                        {r.weekday}{' '}
+                        <span className="font-mono num-ltr mr-1.5 text-xs">
+                          ({formatDisplayDate(r.date)})
+                        </span>
+                      </td>
+                      <td className="px-4 py-2 text-center font-mono num-ltr border-b border-l border-slate-300">
+                        {formatPlainNumber(r.issuedCount)}
+                      </td>
+                      <td className="px-4 py-2 text-center font-mono num-ltr border-b border-l border-slate-300">
+                        {formatPlainNumber(r.issuedValue)}
+                      </td>
+                      <td className="px-4 py-2 text-center font-mono num-ltr border-b border-l border-slate-300">
+                        {formatPlainNumber(r.collectedCount)}
+                      </td>
+                      <td className="px-4 py-2 text-center font-mono num-ltr border-b border-l border-slate-300">
+                        {formatPlainNumber(r.collectedValue)}
+                      </td>
+                      <td
+                        className={`px-4 py-2 text-center font-mono num-ltr border-b border-l border-slate-300 ${
+                          r.unpaidCount > 0 ? 'text-red-800 font-bold' : ''
+                        }`}
+                      >
+                        {formatPlainNumber(r.unpaidCount)}
+                      </td>
+                      <td
+                        className={`px-4 py-2 text-center font-mono num-ltr border-b border-slate-300 ${
+                          r.unpaidValue > 0 ? 'text-red-800 font-bold' : ''
+                        }`}
+                      >
+                        {formatPlainNumber(r.unpaidValue)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-[#1E507B] text-white font-bold text-base">
+                    <td className="px-4 py-2.5 text-center border-l border-white/25">
+                      الإجمالي ({fullPeriodSummary.dailyBreakdown.length} يوم)
+                    </td>
+                    <td className="px-4 py-2.5 text-center font-mono num-ltr border-l border-white/25">
+                      {formatPlainNumber(fullPeriodSummary.breakdownTotals.issuedCount)}
+                    </td>
+                    <td className="px-4 py-2.5 text-center font-mono num-ltr border-l border-white/25">
+                      {formatPlainNumber(fullPeriodSummary.breakdownTotals.issuedValue)}
+                    </td>
+                    <td className="px-4 py-2.5 text-center font-mono num-ltr border-l border-white/25">
+                      {formatPlainNumber(fullPeriodSummary.breakdownTotals.collectedCount)}
+                    </td>
+                    <td className="px-4 py-2.5 text-center font-mono num-ltr border-l border-white/25">
+                      {formatPlainNumber(fullPeriodSummary.breakdownTotals.collectedValue)}
+                    </td>
+                    <td className="px-4 py-2.5 text-center font-mono num-ltr border-l border-white/25">
+                      {formatPlainNumber(fullPeriodSummary.breakdownTotals.unpaidCount)}
+                    </td>
+                    <td className="px-4 py-2.5 text-center font-mono num-ltr">
+                      {formatPlainNumber(fullPeriodSummary.breakdownTotals.unpaidValue)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* PRIMARY: Exact Blue Excel 12-Month Collection Table matching image_6d45ba4b.png */}
       <div className="bg-white border border-[#2F6B96]/40 rounded-md overflow-hidden shadow-sm">

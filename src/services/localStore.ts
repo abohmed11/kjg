@@ -143,9 +143,28 @@ export function createSeedLocalData(current: LocalWorkspaceData): LocalWorkspace
     ...qt,
   }));
 
+  const seedContainers: FleetContainer[] = [
+    { id: 'local_seed_cnt_1', ownerId: 'local', containerNumber: '102', size: '12 ياردة', status: 'out', notes: '' },
+    { id: 'local_seed_cnt_2', ownerId: 'local', containerNumber: '105', size: '12 ياردة', status: 'available', notes: '' },
+    { id: 'local_seed_cnt_3', ownerId: 'local', containerNumber: '108', size: '12 ياردة', status: 'available', notes: '' },
+    { id: 'local_seed_cnt_4', ownerId: 'local', containerNumber: '110', size: '20 ياردة', status: 'available', notes: '' },
+    { id: 'local_seed_cnt_5', ownerId: 'local', containerNumber: '115', size: '12 ياردة', status: 'maintenance', notes: 'صيانة دهان' },
+    { id: 'local_seed_cnt_6', ownerId: 'local', containerNumber: '120', size: '12 ياردة', status: 'out', notes: '' },
+    { id: 'local_seed_cnt_7', ownerId: 'local', containerNumber: '122', size: '20 ياردة', status: 'out', notes: '' },
+    { id: 'local_seed_cnt_8', ownerId: 'local', containerNumber: '124', size: '12 ياردة', status: 'out', notes: '' },
+    { id: 'local_seed_cnt_9', ownerId: 'local', containerNumber: '132', size: '20 ياردة', status: 'out', notes: '' },
+    { id: 'local_seed_cnt_10', ownerId: 'local', containerNumber: '140', size: '12 ياردة', status: 'out', notes: '' },
+  ];
+  const existingContainers = current.containers.filter((c) => !c.id.startsWith('local_seed_'));
+  const existingNums = new Set(existingContainers.map((c) => c.containerNumber));
+  const mergedContainers = [
+    ...seedContainers.filter((c) => !existingNums.has(c.containerNumber)),
+    ...existingContainers,
+  ].sort((a, b) => a.containerNumber.localeCompare(b.containerNumber, 'en', { numeric: true }));
+
   return {
     bookings: [...bookings, ...current.bookings.filter((b) => !b.id.startsWith('local_seed_'))],
-    containers: current.containers,
+    containers: mergedContainers,
     drivers: [...drivers, ...current.drivers.filter((d) => !d.id.startsWith('local_seed_'))],
     contracts: [...contracts, ...current.contracts.filter((c) => !c.id.startsWith('local_seed_'))],
     quotes: [...quotes, ...current.quotes.filter((q) => !q.id.startsWith('local_seed_'))],
@@ -153,3 +172,21 @@ export function createSeedLocalData(current: LocalWorkspaceData): LocalWorkspace
     lastSavedAt: new Date().toISOString(),
   };
 }
+
+export function clearLocalWorkspace(
+  currentSettings: CompanySettings,
+  resetSettings: boolean
+): LocalWorkspaceData {
+  const cleared: LocalWorkspaceData = {
+    bookings: [],
+    containers: [],
+    drivers: [],
+    contracts: [],
+    quotes: [],
+    settings: resetSettings ? DEFAULT_LOCAL_SETTINGS : currentSettings,
+    lastSavedAt: new Date().toISOString(),
+  };
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleared));
+  return cleared;
+}
+

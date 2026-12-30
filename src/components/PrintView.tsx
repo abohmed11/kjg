@@ -1,12 +1,13 @@
 import type { CompanySettings, ComputedBooking, PrintDocument } from '../types';
 import {
+  filterBookingsByDateRange,
   formatCurrency,
   formatDisplayDate,
   formatPlainNumber,
   PAYMENT_METHOD_LABELS,
   roundMoney,
   STATUS_LABELS,
-  summarizeDailyReport,
+  summarizeDateRangeReport,
   summarizeFullReport,
   summarizeMonthlyCollectionReport,
   todayISO,
@@ -255,11 +256,68 @@ export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
 
   if (doc.type === 'full-report') {
     const year = doc.year || Number(todayISO().slice(0, 4)) || 2026;
+    const hasFilter = Boolean(doc.fromDate || doc.toDate);
+    const scopedBookings = hasFilter
+      ? filterBookingsByDateRange(allBookings, doc.fromDate || '', doc.toDate || '')
+      : allBookings;
     const monthly = summarizeMonthlyCollectionReport(allBookings, year);
-    const full = summarizeFullReport(allBookings);
+    const periodSummary = hasFilter
+      ? summarizeDateRangeReport(allBookings, doc.fromDate || '2000-01-01', doc.toDate || '2099-12-31')
+      : null;
+    const full = summarizeFullReport(scopedBookings);
+    const titleText = hasFilter
+      ? `تقرير الفترة من ${doc.fromDate ? formatDisplayDate(doc.fromDate) : 'البداية'} إلى ${doc.toDate ? formatDisplayDate(doc.toDate) : 'اليوم'}`
+      : `التقرير الشهري والشامل — سنة ${year}`;
     return (
       <div className="print-only print-area p-6 text-slate-900 bg-white space-y-5" dir="rtl">
-        <Header title={`التقرير الشهري والشامل — سنة ${year}`} />
+        <Header title={titleText} />
+
+        {periodSummary && periodSummary.dailyBreakdown.length > 0 && (
+          <div>
+            <h3 className="text-xs font-bold mb-1.5 text-[#1E507B]">
+              تقرير الأيام المختارة
+            </h3>
+            <table className="w-full text-xs border-collapse border border-slate-400">
+              <thead>
+                <tr className="bg-[#3376A3] text-white font-bold">
+                  <th className="border border-slate-400 p-1.5">التاريخ</th>
+                  <th className="border border-slate-400 p-1.5">عدد الإيصالات المصدرة</th>
+                  <th className="border border-slate-400 p-1.5">قيمة الإيصالات المصدرة</th>
+                  <th className="border border-slate-400 p-1.5">عدد الإيصالات المحصلة</th>
+                  <th className="border border-slate-400 p-1.5">قيمة التحصيل</th>
+                  <th className="border border-slate-400 p-1.5">عدد غير المحصلة</th>
+                  <th className="border border-slate-400 p-1.5">المتبقي</th>
+                </tr>
+              </thead>
+              <tbody>
+                {periodSummary.dailyBreakdown.map((r, idx) => (
+                  <tr key={r.date} className={idx % 2 === 0 ? 'bg-[#E3E8EE]' : 'bg-white'}>
+                    <td className="border border-slate-400 p-1 text-center font-semibold">
+                      {r.weekday} ({formatDisplayDate(r.date)})
+                    </td>
+                    <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.issuedCount)}</td>
+                    <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.issuedValue)}</td>
+                    <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.collectedCount)}</td>
+                    <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.collectedValue)}</td>
+                    <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.unpaidCount)}</td>
+                    <td className="border border-slate-400 p-1 text-center font-mono">{formatPlainNumber(r.unpaidValue)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-[#1E507B] text-white font-bold">
+                  <td className="border border-slate-400 p-1.5 text-center">الإجمالي</td>
+                  <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(periodSummary.breakdownTotals.issuedCount)}</td>
+                  <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(periodSummary.breakdownTotals.issuedValue)}</td>
+                  <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(periodSummary.breakdownTotals.collectedCount)}</td>
+                  <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(periodSummary.breakdownTotals.collectedValue)}</td>
+                  <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(periodSummary.breakdownTotals.unpaidCount)}</td>
+                  <td className="border border-slate-400 p-1.5 text-center font-mono">{formatPlainNumber(periodSummary.breakdownTotals.unpaidValue)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
 
         <div>
           <h3 className="text-xs font-bold mb-1.5 text-[#1E507B]">
@@ -407,15 +465,18 @@ export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
     );
   }
 
-  // Daily report print
-  const daily = summarizeDailyReport(allBookings, doc.date);
+  // Daily / Date-Range report print
+  const daily = summarizeDateRangeReport(allBookings, doc.date, doc.toDate || doc.date);
+  const dailyTitle = daily.isSingleDay
+    ? `التقرير اليومي (${formatDisplayDate(daily.fromDate)})`
+    : `تقرير الفترة (${formatDisplayDate(daily.fromDate)} إلى ${formatDisplayDate(daily.toDate)})`;
   return (
     <div className="print-only print-area p-6 text-slate-900 bg-white space-y-4" dir="rtl">
-      <Header title={`التقرير اليومي (${formatDisplayDate(doc.date)})`} />
+      <Header title={dailyTitle} />
 
       <div className="grid grid-cols-5 gap-2 text-xs border border-slate-300 p-3 rounded text-center">
-        <div>توصيلات اليوم: <strong className="font-mono">{daily.deliveredCount}</strong></div>
-        <div>تفريغات اليوم: <strong className="font-mono">{daily.pickedUpCount}</strong></div>
+        <div>التوصيلات: <strong className="font-mono">{daily.deliveredCount}</strong></div>
+        <div>التفريغات: <strong className="font-mono">{daily.pickedUpCount}</strong></div>
         <div>كاش: <strong className="font-mono">{formatCurrency(daily.cashCollected)}</strong></div>
         <div>تحويل: <strong className="font-mono">{formatCurrency(daily.transferCollected)}</strong></div>
         <div>إجمالي المحصل: <strong className="font-mono">{formatCurrency(daily.totalCollected)}</strong></div>
@@ -424,6 +485,7 @@ export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
       <table className="w-full text-xs border-collapse border border-slate-300">
         <thead>
           <tr className="bg-[#0F2744] text-white">
+            {!daily.isSingleDay && <th className="border border-slate-300 p-2">التاريخ</th>}
             <th className="border border-slate-300 p-2">نوع الحركة</th>
             <th className="border border-slate-300 p-2">رقم الحاوية</th>
             <th className="border border-slate-300 p-2">العميل</th>
@@ -441,6 +503,11 @@ export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
             const b = r.booking;
             return (
               <tr key={b.id}>
+                {!daily.isSingleDay && (
+                  <td className="border border-slate-300 p-1.5 text-center font-mono num-ltr">
+                    {formatDisplayDate(r.movementDate)}
+                  </td>
+                )}
                 <td className="border border-slate-300 p-1.5 text-center font-semibold">
                   {r.movementLabels.join(' + ')}
                 </td>
@@ -465,8 +532,8 @@ export function PrintView({ doc, settings, allBookings = [] }: PrintViewProps) {
         </tbody>
         <tfoot>
           <tr className="bg-slate-100 font-bold">
-            <td colSpan={6} className="border border-slate-300 p-2 text-right">
-              إجمالي اليوم ({daily.rows.length} حركة)
+            <td colSpan={daily.isSingleDay ? 6 : 7} className="border border-slate-300 p-2 text-right">
+              الإجمالي ({daily.rows.length} حركة)
             </td>
             <td className="border border-slate-300 p-2 text-center font-mono">
               {formatCurrency(daily.totalAmountForMovements)}

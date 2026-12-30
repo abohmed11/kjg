@@ -163,6 +163,6 @@ export type PrintDocument =
   | { type: 'delivery-slip'; booking: ComputedBooking }
   | { type: 'contract'; contract: Contract }
   | { type: 'quote'; quote: Quote }
-  | { type: 'daily-report'; date: string }
-  | { type: 'full-report'; year?: number }
+  | { type: 'daily-report'; date: string; toDate?: string }
+  | { type: 'full-report'; year?: number; fromDate?: string; toDate?: string }
   | null;

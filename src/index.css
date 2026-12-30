@@ -57,6 +57,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+td.num-ltr,
+th.num-ltr {
+  display: table-cell;
+}
+
 /* Print Styles for Receipts, Quotes, Contracts & Reports */
 @media print {
   @page {
